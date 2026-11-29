@@ -310,6 +310,14 @@ export function ConsultaForm({
       }
       if (!prazo || Number.isNaN(new Date(prazo).getTime()))
         throw new Error("Informe o prazo de resposta.");
+      if (
+        parcial &&
+        consulta &&
+        prazo < paraInputLocal(consulta.prazo_resposta)
+      )
+        throw new Error(
+          "Depois de publicada, o prazo só pode ser prorrogado, nunca reduzido.",
+        );
       const { data, error } = await anyDb.rpc("coord_salvar_consulta", {
         p_paroquia_id: paroquiaId,
         p_consulta_id: consulta?.id ?? null,
@@ -363,8 +371,8 @@ export function ConsultaForm({
         {parcial && (
           <p className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 px-3 py-2 text-xs">
             Esta consulta já foi enviada. Só dá para mudar título, descrição,
-            local e prazo. Para mudar datas, funções ou público, encerre e crie
-            outra.
+            local e prazo, e o prazo só pode ser prorrogado, nunca reduzido.
+            Para mudar datas, funções ou público, encerre e crie outra.
           </p>
         )}
 
@@ -448,11 +456,17 @@ export function ConsultaForm({
               <Input
                 type="datetime-local"
                 value={prazo}
+                min={
+                  parcial && consulta
+                    ? paraInputLocal(consulta.prazo_resposta)
+                    : undefined
+                }
                 onChange={(e) => setPrazo(e.target.value)}
                 className="mt-1"
               />
               <p className="text-xs text-muted-foreground mt-1">
                 Depois deste horário, ninguém mais consegue responder.
+                {parcial && " Só é possível prorrogar, não reduzir."}
               </p>
             </div>
           </div>

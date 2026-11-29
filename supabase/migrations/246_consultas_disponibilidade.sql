@@ -246,7 +246,7 @@ GRANT SELECT ON public.consulta_disponibilidade_respostas     TO authenticated;
 -- Cria ou edita uma consulta.
 --   p_consulta_id NULL → cria rascunho.
 --   rascunho  → edita tudo (datas, funções, público, filtros).
---   aberta    → só título, descrição, local e prazo (estender). O resto fica
+--   aberta    → só título, descrição, local e prazo (só prorrogar, nunca reduzir). O resto fica
 --               travado para não invalidar respostas já dadas.
 --   encerrada → não edita.
 -- p_dados: { titulo, descricao, tipo_missa_id, hora_inicio, hora_fim, local,
@@ -296,6 +296,14 @@ BEGIN
       RAISE EXCEPTION 'Consulta encerrada não pode ser editada';
     END IF;
     IF v_c.status = 'aberta' THEN
+      -- Depois de publicada, o prazo anunciado só pode ser prorrogado, nunca
+      -- encurtado. A tela trabalha em minutos: o mesmo minuto mantém o valor
+      -- original (com segundos) em vez de encurtá-lo.
+      IF date_trunc('minute', v_prazo) = date_trunc('minute', v_c.prazo_resposta) THEN
+        v_prazo := v_c.prazo_resposta;
+      ELSIF v_prazo < v_c.prazo_resposta THEN
+        RAISE EXCEPTION 'Depois de publicada, o prazo só pode ser prorrogado, nunca reduzido';
+      END IF;
       IF v_prazo <= now() THEN
         RAISE EXCEPTION 'O novo prazo precisa estar no futuro';
       END IF;
