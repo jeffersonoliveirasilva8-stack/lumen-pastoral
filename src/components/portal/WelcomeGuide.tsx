@@ -8,8 +8,38 @@ import {
   Calendar, ArrowLeftRight, User, CheckCircle2,
   CalendarOff, Bell, ChevronRight, Sparkles, HelpCircle,
 } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const anyDb = supabase as any;
+
+// Cache local (evita uma ida ao banco). A fonte da verdade é
+// membros.boas_vindas_vistas_em (migration 250): o localStorage some no navegador
+// interno do WhatsApp, em outro aparelho ou ao limpar dados do navegador.
 const STORAGE_KEY = "lumen_welcome_seen_v1";
+
+function lerCacheLocal(): boolean {
+  try {
+    return !!localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return false;
+  }
+}
+
+function gravarCacheLocal() {
+  try {
+    localStorage.setItem(STORAGE_KEY, "1");
+  } catch {
+    // localStorage indisponível (modo privado restrito) — o banco já guarda
+  }
+}
+
+function marcarNoBanco() {
+  anyDb.rpc("portal_marcar_boas_vindas_vistas").then(
+    () => {},
+    () => {},
+  );
+}
 
 type Step = {
   icon: React.FC<{ className?: string }>;
@@ -85,25 +115,61 @@ const STEPS_COORD: Step[] = [
 ];
 
 type Props = {
+  membroId: string;
   isCoordenador?: boolean;
+  /** Enquanto true, o guia não abre (ex.: membro ainda completando o cadastro). */
+  adiar?: boolean;
 };
 
-export function WelcomeGuide({ isCoordenador = false }: Props) {
+export function WelcomeGuide({ membroId, isCoordenador = false, adiar = false }: Props) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(0);
   const navigate = useNavigate();
   const STEPS = isCoordenador ? STEPS_COORD : STEPS_MEMBRO;
 
   useEffect(() => {
-    if (!localStorage.getItem(STORAGE_KEY)) {
+    if (adiar || !membroId) return;
+    let cancelado = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    (async () => {
+      const vistoLocal = lerCacheLocal();
+      const { data, error } = await anyDb
+        .from("membros")
+        .select("boas_vindas_vistas_em")
+        .eq("id", membroId)
+        .maybeSingle();
+      if (cancelado) return;
+
+      if (error) {
+        // Coluna ainda não existe (migration 250 não aplicada) ou falha de rede:
+        // mantém o comportamento antigo, só pelo localStorage.
+        if (!vistoLocal) timer = setTimeout(() => setOpen(true), 800);
+        return;
+      }
+
+      if (data?.boas_vindas_vistas_em) {
+        gravarCacheLocal();
+        return;
+      }
+      if (vistoLocal) {
+        // Já viu neste aparelho antes da migration: só sincroniza com o banco.
+        marcarNoBanco();
+        return;
+      }
       // pequeno delay para não conflitar com animação de entrada da página
-      const t = setTimeout(() => setOpen(true), 800);
-      return () => clearTimeout(t);
-    }
-  }, []);
+      timer = setTimeout(() => setOpen(true), 800);
+    })();
+
+    return () => {
+      cancelado = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [membroId, adiar]);
 
   function handleClose() {
-    localStorage.setItem(STORAGE_KEY, "1");
+    gravarCacheLocal();
+    marcarNoBanco();
     setOpen(false);
   }
 
