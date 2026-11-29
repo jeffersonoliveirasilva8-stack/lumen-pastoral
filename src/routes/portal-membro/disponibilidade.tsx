@@ -31,6 +31,7 @@ type ConsultaMembro = {
   local: string | null;
   tipo_missa_nome: string | null;
   prazo_resposta: string;
+  recorrente?: boolean;
   respondido_em: string | null;
   observacao: string | null;
   datas: string[];
@@ -128,6 +129,12 @@ function CartaoConsulta({
           {c.local ? ` · ${c.local}` : ""}
         </p>
         {c.descricao && <p className="text-sm">{c.descricao}</p>}
+        {c.recorrente && (
+          <p className="text-xs text-muted-foreground">
+            Celebração que se repete toda semana, sem data final. Responda por
+            dia da semana.
+          </p>
+        )}
         <p className="text-xs flex items-center gap-1 text-muted-foreground">
           <Clock className="h-3 w-3" />{" "}
           {leitura ? "Prazo foi " : "Responda até "}
@@ -160,7 +167,9 @@ function CartaoConsulta({
           <table className="w-full text-sm">
             <thead className="text-xs text-muted-foreground">
               <tr>
-                <th className="text-left font-medium py-1.5 pr-3">Data</th>
+                <th className="text-left font-medium py-1.5 pr-3">
+                  {c.recorrente ? "Dia da semana" : "Data"}
+                </th>
                 {c.funcoes.map((f) => (
                   <th
                     key={f.ministerio_id}

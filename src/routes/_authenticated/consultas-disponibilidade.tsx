@@ -39,6 +39,7 @@ type ItemLista = {
   status: StatusConsulta;
   prazo_resposta: string;
   hora_inicio: string;
+  recorrente?: boolean;
   primeira_data: string | null;
   ultima_data: string | null;
   total_destinatarios: number;
@@ -147,11 +148,13 @@ function ConsultasDisponibilidadePage() {
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-1">
-                  {c.primeira_data
-                    ? c.primeira_data === c.ultima_data
-                      ? dataCurta(c.primeira_data)
-                      : `${dataCurta(c.primeira_data)} a ${dataCurta(c.ultima_data!)}`
-                    : "sem datas"}
+                  {c.recorrente
+                    ? "toda semana, sem data final"
+                    : c.primeira_data
+                      ? c.primeira_data === c.ultima_data
+                        ? dataCurta(c.primeira_data)
+                        : `${dataCurta(c.primeira_data)} a ${dataCurta(c.ultima_data!)}`
+                      : "sem datas"}
                   {" · "}
                   {c.hora_inicio.slice(0, 5)}
                   {" · prazo "}

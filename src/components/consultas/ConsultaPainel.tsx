@@ -52,6 +52,7 @@ type Painel = {
     local: string | null;
     prazo_resposta: string;
     publico: "todos" | "grupos";
+    recorrente?: boolean;
     filtro_ministerio_ids: string[];
     filtro_atuacao_ids: string[];
     publicada_em: string | null;
@@ -208,6 +209,7 @@ export function ConsultaPainel({
       filtro_ministerio_ids: c.filtro_ministerio_ids,
       filtro_atuacao_ids: c.filtro_atuacao_ids,
       datas: painel!.datas,
+      recorrente: !!c.recorrente,
       funcoes: painel!.funcoes.map((f) => ({
         ministerio_id: f.ministerio_id,
         quantidade: f.quantidade,
@@ -319,7 +321,10 @@ export function ConsultaPainel({
       {c.status === "rascunho" ? (
         <div className="rounded-2xl border border-border bg-card p-5 text-sm space-y-2">
           <p>
-            <strong>Datas:</strong> {painel.datas.map(dataComDia).join(", ")}
+            <strong>
+              {c.recorrente ? "Dias da semana (sem data final):" : "Datas:"}
+            </strong>{" "}
+            {painel.datas.map(dataComDia).join(", ")}
           </p>
           <p>
             <strong>Funções:</strong>{" "}
@@ -354,7 +359,7 @@ export function ConsultaPainel({
                   <thead className="bg-muted/40 text-xs text-muted-foreground">
                     <tr>
                       <th className="text-left font-medium px-4 py-2 sticky left-0 bg-muted/40">
-                        Data
+                        {c.recorrente ? "Dia da semana" : "Data"}
                       </th>
                       {painel.funcoes.map((f) => (
                         <th
