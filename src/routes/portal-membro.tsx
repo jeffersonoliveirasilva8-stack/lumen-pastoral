@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useMembroAuth } from "@/hooks/use-membro-auth";
 import { WelcomeGuide } from "@/components/portal/WelcomeGuide";
+import { ConsultaDisponibilidadeModal } from "@/components/portal/ConsultaDisponibilidadeModal";
 import { supabase } from "@/integrations/supabase/client";
 import { getLiturgicalDays } from "@/lib/liturgical-calendar";
 import { checkProfileCompleteness } from "@/lib/profile-completeness";
@@ -494,6 +495,8 @@ function PortalMembroLayout() {
           membro.tipo_acesso === "administrador"
         }
       />
+
+      <ConsultaDisponibilidadeModal membroId={membro.id} />
 
       {/* ── Drawer "Mais" ── */}
       <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
