@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   ArrowLeft,
+  CalendarPlus,
   Download,
   Loader2,
   Lock,
@@ -102,7 +103,7 @@ export function ConsultaPainel({
     null,
   );
   const [confirmar, setConfirmar] = useState<
-    "encerrar" | "excluir" | "publicar" | null
+    "encerrar" | "excluir" | "publicar" | "vincular" | null
   >(null);
 
   const {
@@ -135,11 +136,14 @@ export function ConsultaPainel({
   );
 
   const acao = useMutation({
-    mutationFn: async (tipo: "encerrar" | "excluir" | "publicar") => {
+    mutationFn: async (
+      tipo: "encerrar" | "excluir" | "publicar" | "vincular",
+    ) => {
       const fn = {
         encerrar: "coord_encerrar_consulta",
         excluir: "coord_excluir_consulta",
         publicar: "coord_publicar_consulta",
+        vincular: "coord_vincular_consulta_missas_padrao",
       }[tipo];
       const { error } = await anyDb.rpc(fn, { p_consulta_id: consultaId });
       if (error) throw error;
@@ -156,7 +160,9 @@ export function ConsultaPainel({
         toast.success(
           tipo === "encerrar"
             ? "Consulta encerrada. Novas respostas estão bloqueadas."
-            : "Consulta publicada. Os membros foram notificados.",
+            : tipo === "vincular"
+              ? "Missas Padrão atualizadas e respostas aplicadas à disponibilidade dos membros."
+              : "Consulta publicada. Os membros foram notificados.",
         );
     },
     onError: (e: Error) => {
@@ -275,6 +281,16 @@ export function ConsultaPainel({
                 onClick={() => setConfirmar("encerrar")}
               >
                 <Lock className="h-4 w-4 mr-1" /> Encerrar
+              </Button>
+            )}
+            {c.recorrente && c.status !== "rascunho" && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmar("vincular")}
+              >
+                <CalendarPlus className="h-4 w-4 mr-1" /> Sincronizar Missas
+                Padrão
               </Button>
             )}
             {c.status !== "rascunho" && (
@@ -538,7 +554,9 @@ export function ConsultaPainel({
                 ? "Encerrar consulta?"
                 : confirmar === "excluir"
                   ? "Excluir rascunho?"
-                  : "Publicar consulta?"}
+                  : confirmar === "vincular"
+                    ? "Sincronizar com as Missas Padrão?"
+                    : "Publicar consulta?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmar === "encerrar" &&
@@ -546,7 +564,11 @@ export function ConsultaPainel({
               {confirmar === "excluir" &&
                 "O rascunho será apagado. Isso não pode ser desfeito."}
               {confirmar === "publicar" &&
-                "A lista de destinatários será congelada agora e todos receberão uma notificação no portal."}
+                (c.recorrente
+                  ? 'A lista de destinatários será congelada agora e todos receberão uma notificação no portal. Cada dia da semana também será cadastrado em Missas Padrão (ou vinculado à missa que já existir no mesmo dia e horário), e as respostas dos membros passarão a valer em "Missas que não consegue servir".'
+                  : "A lista de destinatários será congelada agora e todos receberão uma notificação no portal.")}
+              {confirmar === "vincular" &&
+                'Cadastra em Missas Padrão os dias que ainda não estão vinculados e aplica as respostas já recebidas em "Missas que não consegue servir" de cada membro. Pode repetir sem duplicar.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
