@@ -1,8 +1,8 @@
 // Edge Function — send-whatsapp
 //
 // Recebe um WhatsAppEventPayload, renderiza a mensagem e envia via
-// enviarWhatsApp() + createProvider(). Não altera notificar-whatsapp
-// (coordenadores via CallMeBot) — este handler é exclusivo para membros.
+// enviarWhatsApp() + createProvider(). Os avisos à coordenação
+// (notificar-whatsapp) usam a mesma camada via _shared/coord-whatsapp.ts.
 //
 // POST /functions/v1/send-whatsapp
 // Headers:

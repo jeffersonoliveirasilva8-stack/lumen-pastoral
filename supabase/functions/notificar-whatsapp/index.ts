@@ -1,18 +1,34 @@
 // Edge Function — notificar-whatsapp
-// Envia mensagens WhatsApp via CallMeBot para o coordenador em eventos críticos.
+// Avisos de WhatsApp (e push) para a COORDENAÇÃO em eventos críticos.
 //
 // POST /functions/v1/notificar-whatsapp
-// Body: { evento: string, dados: Record<string, string> }
+// Body: { evento: string, ref_id?: uuid, paroquia_id?: uuid, dados?: Record<string,string> }
 //
-// Eventos suportados:
-//   "novo_voluntario"        — membro se voluntariou para substituição
-//   "nova_substituicao"      — membro abriu pedido de substituição
-//   "membro_pendente"        — novo membro aguardando aprovação
-//   "substituicao_aprovada"  — confirmação de aprovação (para auditoria)
-//   "teste"                  — testa a integração
+// Eventos de coordenação (fluxo central, com ref_id):
+//   "nova_substituicao"  ref_id = substituicoes.id   — membro abriu pedido
+//   "novo_voluntario"    ref_id = substituicoes.id   — membro se voluntariou
+//   "membro_pendente"    ref_id = membros.id         — novo membro aguardando aprovação
+//   "recusa_escala"      ref_id = substituicoes.id   — membro recusou escala (solenidade)
+//
+//   Com ref_id, cada coordenador/vice/administrador da paróquia com WhatsApp e
+//   consentimento ativos recebe a mensagem individualmente pelo MESMO fluxo de
+//   send-whatsapp: _pode_enviar_whatsapp → whatsapp_sends → NotificationSrvProvider
+//   (ver _shared/coord-whatsapp.ts). O conteúdo vem do banco, não de `dados`.
+//
+// Legado (CallMeBot, número fixo CALLMEBOT_PHONE):
+//   Continua ativo em paralelo como fallback até o fluxo central ser validado
+//   em produção. Para desligar: secret COORD_WHATSAPP_CALLMEBOT=off.
+//   Eventos só-legado: "substituicao_aprovada", "teste", e chamadas sem ref_id
+//   (versões antigas do app em cache).
+//
+//   "teste_push"  — push de teste para o próprio usuário (sem WhatsApp)
 
 // @ts-ignore
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { assertProviderConfigured } from "../_shared/whatsapp-contracts.ts";
+import { createProvider } from "../_shared/whatsapp-provider.ts";
+import { notificarCoordenacaoWhatsApp, type ResumoCoordenacao } from "../_shared/coord-whatsapp.ts";
+import { isEventoCoordenacao, resolverEvento } from "./eventos.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -101,6 +117,7 @@ Deno.serve(async (req) => {
 
     // Valida JWT se não for service role
     const isServiceRole = authHeader.includes(Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "NONE");
+    let callerUserId: string | null = null;
     if (!isServiceRole) {
       const admin = createClient(
         Deno.env.get("SUPABASE_URL")!,
@@ -109,10 +126,14 @@ Deno.serve(async (req) => {
       const token = authHeader.replace("Bearer ", "");
       const { data: { user }, error } = await admin.auth.getUser(token);
       if (error || !user) return json({ ok: false, error: "Unauthorized" }, 401);
+      callerUserId = user.id;
     }
 
-    const body = await req.json() as { evento: string; dados?: Record<string, string>; paroquia_id?: string };
-    const { evento, dados = {}, paroquia_id } = body;
+    const body = await req.json() as {
+      evento: string; dados?: Record<string, string>; paroquia_id?: string; ref_id?: string;
+    };
+    const { evento, dados = {}, ref_id } = body;
+    let paroquia_id = body.paroquia_id;
     if (!evento) return json({ ok: false, error: "Missing field: evento" }, 400);
 
     // Evento especial: push de teste para um usuário específico (sem WhatsApp)
@@ -141,12 +162,41 @@ Deno.serve(async (req) => {
       return json({ ok: true, evento });
     }
 
+    // ── 1. Fluxo central: WhatsApp individual para cada pessoa da coordenação ──
+    let central: ResumoCentral | null = null;
+    if (isEventoCoordenacao(evento) && ref_id) {
+      const r = await enviarCentral(evento, ref_id, callerUserId);
+      if ("erro" in r) {
+        central = { erro: r.erro };
+      } else {
+        // paróquia confirmada pelo banco — usada também no push abaixo
+        paroquia_id = r.paroquiaId;
+        // resposta ao navegador sem ids/motivos individuais da coordenação
+        central = { destinatarios: r.destinatarios, enviados: r.enviados, pulados: r.pulados, falhas: r.falhas };
+      }
+    }
+
+    // ── 2. Legado CallMeBot (fallback até validar o fluxo central) ───────────
     const phone  = Deno.env.get("CALLMEBOT_PHONE");
     const apikey = Deno.env.get("CALLMEBOT_APIKEY");
-    if (!phone || !apikey) return json({ ok: false, error: "CallMeBot not configured" }, 503);
-
+    const callmebotLigado = (Deno.env.get("COORD_WHATSAPP_CALLMEBOT") ?? "on").toLowerCase() !== "off";
     const message = buildMessage(evento, dados);
-    const ok = await sendWhatsApp(phone, apikey, message);
+    let ok = false;
+    let callmebot: "enviado" | "falhou" | "desligado" | "nao_configurado";
+    if (!callmebotLigado) {
+      callmebot = "desligado";
+    } else if (!phone || !apikey) {
+      callmebot = "nao_configurado";
+    } else {
+      ok = await sendWhatsApp(phone, apikey, message);
+      callmebot = ok ? "enviado" : "falhou";
+    }
+
+    const centralOk = !!central && !("erro" in central) && central.falhas === 0;
+
+    if (!central && callmebot === "nao_configurado") {
+      return json({ ok: false, error: "CallMeBot not configured" }, 503);
+    }
 
     // Push para coordenação — apenas para eventos sem push via trigger do banco
     // (nova_substituicao e novo_voluntario já têm push na migration 161)
@@ -203,9 +253,60 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok, evento, message });
+    return json({ ok: ok || centralOk, evento, central, callmebot });
 
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
   }
 });
+
+// ── Envio pelo fluxo central ─────────────────────────────────────────────────
+type ResumoCentral =
+  | Omit<ResumoCoordenacao, "resultados">
+  | { erro: string };
+
+async function enviarCentral(
+  evento: Parameters<typeof resolverEvento>[1],
+  refId: string,
+  callerUserId: string | null,
+): Promise<(ResumoCoordenacao & { paroquiaId: string }) | { erro: string }> {
+  try {
+    assertProviderConfigured(Deno.env.get);
+  } catch (err) {
+    console.error("[notificar-whatsapp] Provider central não configurado:", String(err));
+    return { erro: "provider_nao_configurado" };
+  }
+
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+  // Membros do usuário que chamou (null = service_role, sem checagem de autoria)
+  let callerMembroIds: string[] | null = null;
+  if (callerUserId) {
+    const { data } = await db
+      .from("membros")
+      .select("id")
+      .eq("auth_user_id", callerUserId)
+      .eq("ativo", true);
+    callerMembroIds = (data ?? []).map((m: { id: string }) => m.id);
+  }
+
+  const appUrl = (Deno.env.get("APP_URL") ?? "https://lumenpastoral.com.br").replace(/\/$/, "");
+  const ev = await resolverEvento(db, evento, refId, callerMembroIds, appUrl);
+  if ("erro" in ev) {
+    console.warn(`[notificar-whatsapp] ${evento} ${refId}: ${ev.erro}`);
+    return { erro: ev.erro };
+  }
+
+  const resumo = await notificarCoordenacaoWhatsApp(db, createProvider(), {
+    paroquiaId:       ev.paroquiaId,
+    eventoTipo:       ev.eventoTipo,
+    eventoRefId:      ev.eventoRefId,
+    contexto:         ev.contexto,
+    excluirMembroIds: [ev.autorMembroId],
+  });
+  console.log(
+    `[notificar-whatsapp] ${evento} → coordenação: ${resumo.enviados} enviados, ` +
+    `${resumo.pulados} pulados, ${resumo.falhas} falhas (de ${resumo.destinatarios})`,
+  );
+  return { ...resumo, paroquiaId: ev.paroquiaId };
+}
