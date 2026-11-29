@@ -1,6 +1,6 @@
 -- Testes da migration 249 (avisos por push, e-mail e WhatsApp). Local e descartável:
 --   createdb t249; aplicar: tests/246_consultas_disponibilidade_stubs.sql, 246_*.sql, 248_*.sql,
---   tests/246_consultas_disponibilidade_concorrencia_seed.sql, 249_*.sql
+--   tests/246_consultas_disponibilidade_concorrencia_seed.sql, 249_*.sql, 252_*.sql
 --   psql -q -t -A -v ON_ERROR_STOP=1 -d t249 -f tests/249_consulta_canais_tests.sql
 \set ON_ERROR_STOP on
 CREATE SCHEMA tst; GRANT USAGE ON SCHEMA tst TO PUBLIC;
@@ -41,6 +41,8 @@ SELECT tst.eq('publicou', (coord_publicar_consulta(:'cid')->>'destinatarios')::i
 SELECT tst.eq('1 chamada de push', (SELECT count(*) FROM tst_http WHERE url LIKE '%/send-push')::int, 1);
 SELECT tst.eq('push com os 4 usuarios', (SELECT jsonb_array_length(body->'user_ids') FROM tst_http WHERE url LIKE '%/send-push'), 4);
 SELECT tst.eq('push usa x-push-secret', (SELECT headers->>'x-push-secret' FROM tst_http WHERE url LIKE '%/send-push'), 'ps');
+SELECT tst.eq('push envia Authorization (gateway)', (SELECT count(*) FROM tst_http WHERE url LIKE '%/send-push' AND headers->>'Authorization' LIKE 'Bearer eyJ%')::int, 1);
+SELECT tst.eq('e-mails enviam Authorization (gateway)', (SELECT count(*) FROM tst_http WHERE url LIKE '%/send-email' AND headers->>'Authorization' LIKE 'Bearer eyJ%')::int, 2);
 SELECT tst.eq('push abre o portal', (SELECT body->>'url' FROM tst_http WHERE url LIKE '%/send-push'), '/portal-membro/disponibilidade');
 SELECT tst.eq('2 e-mails (so quem tem e-mail)', (SELECT count(*) FROM tst_http WHERE url LIKE '%/send-email')::int, 2);
 SELECT tst.eq('e-mail template', (SELECT count(*) FROM tst_http WHERE url LIKE '%/send-email' AND body->>'template'='consulta_disponibilidade' AND headers->>'x-email-secret'='es')::int, 2);
