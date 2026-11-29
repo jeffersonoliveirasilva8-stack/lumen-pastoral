@@ -681,6 +681,32 @@ function tEventoConvite(nome: string, paroquia: string, titulo: string, data: st
   return baseLayout(paroquia, body, siteUrl);
 }
 
+// ─── Consulta de disponibilidade (Consultas extraordinárias) ──────────────────
+// Reaproveita os campos genéricos do body: escalaTitulo = título da consulta,
+// escalaData = prazo de resposta já formatado ("DD/MM/AAAA às HH:MM").
+function tConsultaDisponibilidade(nome: string, paroquia: string, titulo: string, prazo: string, siteUrl: string): string {
+  const sn = htmlSafe(nome) || "Servidor(a)";
+  const sp = htmlSafe(paroquia);
+  const st = htmlSafe(titulo);
+  const sz = htmlSafe(prazo);
+  const portalUrl = `${siteUrl}/portal-membro/disponibilidade`;
+  const body = `
+    <h1>Consulta de disponibilidade &#128197;</h1>
+    <p>Ol&aacute;, <span class="hi">${sn}</span>!</p>
+    <p>
+      A coordena&ccedil;&atilde;o da <span class="hi">${sp}</span> quer saber se voc&ecirc;
+      consegue servir em uma celebra&ccedil;&atilde;o:
+    </p>
+    <table style="width:100%;border-collapse:collapse;margin:16px 0;">
+      <tr><td style="padding:6px 0;color:#888;font-size:13px;width:110px;">Consulta</td><td style="padding:6px 0;font-weight:600;color:#111;">${st}</td></tr>
+      <tr><td style="padding:6px 0;color:#888;font-size:13px;">Responder at&eacute;</td><td style="padding:6px 0;font-weight:600;color:#111;">${sz}</td></tr>
+    </table>
+    <p>Informe, por data (ou dia da semana) e por fun&ccedil;&atilde;o, se voc&ecirc; pode ou n&atilde;o:</p>
+    <div class="bw"><a href="${portalUrl}" class="btn">Responder no portal &rarr;</a></div>
+    <p class="note">Sua resposta vale s&oacute; para esta consulta e n&atilde;o altera suas indisponibilidades.</p>`;
+  return baseLayout(paroquia, body, siteUrl);
+}
+
 // ─── Gerador de ICS (para anexo no e-mail) ────────────────────────────────────
 
 function gerarIcsContent(titulo: string, data: string, horaInicio: string, horaFim: string, ministerio: string, local: string): string {
@@ -1000,6 +1026,10 @@ Deno.serve(async (req) => {
     } else if (template === "evento_convite") {
       subject = `${paroquia} — ${escalaTitulo || "Novo evento"}`;
       html    = tEventoConvite(nome, paroquia, escalaTitulo, escalaData, escalaHora, siteUrl);
+
+    } else if (template === "consulta_disponibilidade") {
+      subject = `${paroquia} — Consulta de disponibilidade: ${escalaTitulo}`;
+      html    = tConsultaDisponibilidade(nome, paroquia, escalaTitulo, escalaData, siteUrl);
 
     // ── Escala publicada (notifica membro escalado) ──────────────────────────
     } else if (template === "escala_publicada") {
