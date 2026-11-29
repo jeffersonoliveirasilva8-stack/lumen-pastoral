@@ -28,8 +28,8 @@ import { Route as AuthenticatedCalendarioRouteImport } from './routes/_authentic
 import { Route as AuthenticatedComunicacaoPastoralRouteImport } from './routes/_authenticated/comunicacao-pastoral'
 import { Route as AuthenticatedConfiguracoesRouteImport } from './routes/_authenticated/configuracoes'
 import { Route as AuthenticatedConfiguracoesEscalasRouteImport } from './routes/_authenticated/configuracoes-escalas'
+import { Route as AuthenticatedConsultasDisponibilidadeRouteImport } from './routes/_authenticated/consultas-disponibilidade'
 import { Route as AuthenticatedEscalasRouteImport } from './routes/_authenticated/escalas'
-import { Route as AuthenticatedEscalasDisponibilidadeRouteImport } from './routes/_authenticated/escalas-disponibilidade'
 import { Route as AuthenticatedEspiritualidadeRouteImport } from './routes/_authenticated/espiritualidade'
 import { Route as AuthenticatedFormacoesRouteImport } from './routes/_authenticated/formacoes'
 import { Route as AuthenticatedMembrosRouteImport } from './routes/_authenticated/membros'
@@ -185,17 +185,17 @@ const AuthenticatedConfiguracoesEscalasRoute =
     path: '/configuracoes-escalas',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
+const AuthenticatedConsultasDisponibilidadeRoute =
+  AuthenticatedConsultasDisponibilidadeRouteImport.update({
+    id: '/consultas-disponibilidade',
+    path: '/consultas-disponibilidade',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 const AuthenticatedEscalasRoute = AuthenticatedEscalasRouteImport.update({
   id: '/escalas',
   path: '/escalas',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
-const AuthenticatedEscalasDisponibilidadeRoute =
-  AuthenticatedEscalasDisponibilidadeRouteImport.update({
-    id: '/escalas-disponibilidade',
-    path: '/escalas-disponibilidade',
-    getParentRoute: () => AuthenticatedRoute,
-  } as any)
 const AuthenticatedEspiritualidadeRoute =
   AuthenticatedEspiritualidadeRouteImport.update({
     id: '/espiritualidade',
@@ -521,8 +521,8 @@ export interface FileRoutesByFullPath {
   '/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/escalas': typeof AuthenticatedEscalasRoute
-  '/escalas-disponibilidade': typeof AuthenticatedEscalasDisponibilidadeRoute
   '/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/formacoes': typeof AuthenticatedFormacoesRoute
   '/membros': typeof AuthenticatedMembrosRoute
@@ -600,8 +600,8 @@ export interface FileRoutesByTo {
   '/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/escalas': typeof AuthenticatedEscalasRoute
-  '/escalas-disponibilidade': typeof AuthenticatedEscalasDisponibilidadeRoute
   '/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/formacoes': typeof AuthenticatedFormacoesRoute
   '/membros': typeof AuthenticatedMembrosRoute
@@ -681,8 +681,8 @@ export interface FileRoutesById {
   '/_authenticated/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/_authenticated/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/_authenticated/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/_authenticated/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/_authenticated/escalas': typeof AuthenticatedEscalasRoute
-  '/_authenticated/escalas-disponibilidade': typeof AuthenticatedEscalasDisponibilidadeRoute
   '/_authenticated/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/_authenticated/formacoes': typeof AuthenticatedFormacoesRoute
   '/_authenticated/membros': typeof AuthenticatedMembrosRoute
@@ -762,8 +762,8 @@ export interface FileRouteTypes {
     | '/comunicacao-pastoral'
     | '/configuracoes'
     | '/configuracoes-escalas'
+    | '/consultas-disponibilidade'
     | '/escalas'
-    | '/escalas-disponibilidade'
     | '/espiritualidade'
     | '/formacoes'
     | '/membros'
@@ -841,8 +841,8 @@ export interface FileRouteTypes {
     | '/comunicacao-pastoral'
     | '/configuracoes'
     | '/configuracoes-escalas'
+    | '/consultas-disponibilidade'
     | '/escalas'
-    | '/escalas-disponibilidade'
     | '/espiritualidade'
     | '/formacoes'
     | '/membros'
@@ -921,8 +921,8 @@ export interface FileRouteTypes {
     | '/_authenticated/comunicacao-pastoral'
     | '/_authenticated/configuracoes'
     | '/_authenticated/configuracoes-escalas'
+    | '/_authenticated/consultas-disponibilidade'
     | '/_authenticated/escalas'
-    | '/_authenticated/escalas-disponibilidade'
     | '/_authenticated/espiritualidade'
     | '/_authenticated/formacoes'
     | '/_authenticated/membros'
@@ -1143,18 +1143,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedConfiguracoesEscalasRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/consultas-disponibilidade': {
+      id: '/_authenticated/consultas-disponibilidade'
+      path: '/consultas-disponibilidade'
+      fullPath: '/consultas-disponibilidade'
+      preLoaderRoute: typeof AuthenticatedConsultasDisponibilidadeRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/_authenticated/escalas': {
       id: '/_authenticated/escalas'
       path: '/escalas'
       fullPath: '/escalas'
       preLoaderRoute: typeof AuthenticatedEscalasRouteImport
-      parentRoute: typeof AuthenticatedRoute
-    }
-    '/_authenticated/escalas-disponibilidade': {
-      id: '/_authenticated/escalas-disponibilidade'
-      path: '/escalas-disponibilidade'
-      fullPath: '/escalas-disponibilidade'
-      preLoaderRoute: typeof AuthenticatedEscalasDisponibilidadeRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/espiritualidade': {
@@ -1585,8 +1585,8 @@ interface AuthenticatedRouteChildren {
   AuthenticatedComunicacaoPastoralRoute: typeof AuthenticatedComunicacaoPastoralRoute
   AuthenticatedConfiguracoesRoute: typeof AuthenticatedConfiguracoesRouteWithChildren
   AuthenticatedConfiguracoesEscalasRoute: typeof AuthenticatedConfiguracoesEscalasRoute
+  AuthenticatedConsultasDisponibilidadeRoute: typeof AuthenticatedConsultasDisponibilidadeRoute
   AuthenticatedEscalasRoute: typeof AuthenticatedEscalasRoute
-  AuthenticatedEscalasDisponibilidadeRoute: typeof AuthenticatedEscalasDisponibilidadeRoute
   AuthenticatedEspiritualidadeRoute: typeof AuthenticatedEspiritualidadeRoute
   AuthenticatedFormacoesRoute: typeof AuthenticatedFormacoesRoute
   AuthenticatedMembrosRoute: typeof AuthenticatedMembrosRoute
@@ -1618,9 +1618,9 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedConfiguracoesRoute: AuthenticatedConfiguracoesRouteWithChildren,
   AuthenticatedConfiguracoesEscalasRoute:
     AuthenticatedConfiguracoesEscalasRoute,
+  AuthenticatedConsultasDisponibilidadeRoute:
+    AuthenticatedConsultasDisponibilidadeRoute,
   AuthenticatedEscalasRoute: AuthenticatedEscalasRoute,
-  AuthenticatedEscalasDisponibilidadeRoute:
-    AuthenticatedEscalasDisponibilidadeRoute,
   AuthenticatedEspiritualidadeRoute: AuthenticatedEspiritualidadeRoute,
   AuthenticatedFormacoesRoute: AuthenticatedFormacoesRoute,
   AuthenticatedMembrosRoute: AuthenticatedMembrosRoute,

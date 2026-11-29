@@ -9,7 +9,7 @@ import {
   Loader2, LogOut, LayoutDashboard, Settings, Calendar, Users,
   Flame, BookOpen, Bell, UserCircle, Church, Leaf, MessageSquare,
   PanelLeftClose, PanelLeftOpen, X, Trophy, HelpCircle,
-  ArrowLeftRight, AlertCircle, CheckCircle2, Shield,
+  ArrowLeftRight, AlertCircle, CheckCircle2, Shield, ClipboardList,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
@@ -278,6 +278,7 @@ function AuthLayout() {
       { to: "/espiritualidade",label: "Liturgia",   icon: BookOpen,     color: "bg-violet-600" },
       { to: "/formacoes",      label: "Pastoral",   icon: Leaf,         color: "bg-teal-600" },
       ...(roles.some((role) => ["coordenador", "admin_paroquial", "super_admin"].includes(role)) ? [{ to: "/comunicacao-pastoral", label: "Comunicados", icon: MessageSquare, color: "bg-cyan-600" }] : []),
+      ...(roles.some((role) => ["coordenador", "admin_paroquial", "super_admin"].includes(role)) ? [{ to: "/consultas-disponibilidade", label: "Consultas", icon: ClipboardList, color: "bg-orange-500" }] : []),
       { to: "/ocorrencias",    label: "Ocorrências",icon: AlertCircle,  color: "bg-red-500", badge: ocorrenciasAbertas },
     ] : []),
     // Configuração visível apenas para admin pleno

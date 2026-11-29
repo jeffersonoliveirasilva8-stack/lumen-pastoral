@@ -72,7 +72,6 @@ export const Route = createFileRoute("/_authenticated/escalas")({
 
 import { nomeExibicao } from "@/lib/nome";
 import { AssistenteGeracaoEscalas } from "@/components/escalas/assistente-geracao";
-import { bloqueiosOptInCelebracao, indexarDisponibilidades, type DisponibilidadeMissa } from "@/lib/disponibilidade-missa";
 import { EscalaPreviewPanel } from "@/components/escalas/escala-preview-panel";
 
 async function _pdfUrlToBase64(url: string): Promise<{ data: string; format: string } | null> {
@@ -629,19 +628,16 @@ function EscalasPage() {
     id: string; nome: string; dia_semana: number; hora_inicio: string | null;
     local: string | null; tipo_missa_id: string | null; solene: boolean;
     tem_adoracao: boolean; tem_bispo: boolean; recorrencia: any;
-    exige_disponibilidade?: boolean;
   }[]>({
     queryKey: ["missas_padrao", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
       const { data } = await (supabase as any)
         .from("missas_padrao")
-        .select("*")
+        .select("id, nome, dia_semana, hora_inicio, local, tipo_missa_id, solene, tem_adoracao, tem_bispo, recorrencia")
         .eq("paroquia_id", profile!.paroquia_id!)
         .eq("ativo", true)
         .order("dia_semana").order("ordem");
-      // select("*"): exige_disponibilidade (migration 246) pode ainda não existir
-      // no banco; com "*" a tela continua funcionando antes da migration.
       return (data ?? []) as any[];
     },
   });
@@ -704,22 +700,6 @@ function EscalasPage() {
         map[r.missa_padrao_id].push(r.membro_id);
       });
       return map;
-    },
-  });
-
-  // Missas opt-in (ex.: 6h): respostas do formulário de disponibilidade do portal.
-  // Quem não declarou disponibilidade válida para a data fica bloqueado nelas.
-  const temMissaOptIn = missasPadrao.some((mp) => mp.exige_disponibilidade);
-  const { data: dispPorMissa = {} } = useQuery<Record<string, DisponibilidadeMissa[]>>({
-    queryKey: ["membro-disponibilidades-missa", profile?.paroquia_id],
-    enabled: !!profile?.paroquia_id && temMissaOptIn,
-    queryFn: async () => {
-      const { data, error } = await (supabase as any)
-        .from("membro_disponibilidades_missa")
-        .select("membro_id, missa_padrao_id, vigencia, data_inicio, data_fim, observacao")
-        .eq("paroquia_id", profile!.paroquia_id!);
-      if (error) console.warn("[disponibilidade-missa] falha ao carregar:", error.message);
-      return indexarDisponibilidades((data ?? []) as DisponibilidadeMissa[]);
     },
   });
 
@@ -879,13 +859,9 @@ function EscalasPage() {
             if (saveHora && mp.hora_inicio) return mp.hora_inicio.slice(0, 5) === saveHora;
             return true;
           });
-          const saveMissaRestricaoIndisp = [
-            ...saveMissasMatch.flatMap((mp) =>
-              (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: payload.data }))
-            ),
-            // Missa opt-in (6h): só quem declarou disponibilidade para a data
-            ...bloqueiosOptInCelebracao(missasPadrao, payload.data, payload.hora_inicio, membroIds, dispPorMissa),
-          ];
+          const saveMissaRestricaoIndisp = saveMissasMatch.flatMap((mp) =>
+            (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: payload.data }))
+          );
 
           const oportunidadesMap = await buildOportunidadesMap(
             supabase as any,
@@ -1694,13 +1670,9 @@ function EscalasPage() {
         if (escalaHora && mp.hora_inicio) return mp.hora_inicio.slice(0, 5) === escalaHora;
         return true;
       });
-      const missaRestricaoIndisp = [
-        ...missasMatchReorg.flatMap((mp) =>
-          (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
-        ),
-        // Missa opt-in (6h): só quem declarou disponibilidade para a data
-        ...bloqueiosOptInCelebracao(missasPadrao, escala.data, escala.hora_inicio, membroIds, dispPorMissa),
-      ];
+      const missaRestricaoIndisp = missasMatchReorg.flatMap((mp) =>
+        (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
+      );
 
       // FASE 6C: calcula suspensões frescas antes de alocar
       if (profile?.paroquia_id) {
@@ -2304,7 +2276,6 @@ function EscalasPage() {
     { label: "Histórico",          onClick: () => setView("historico"),          isActive: view === "historico" },
     { label: "Sacristia",          to: "/sacristia",                             isActive: false },
     { label: "Indisponibilidades", onClick: () => setView("indisponibilidades"), isActive: view === "indisponibilidades" },
-    { label: "Disponibilidade",    to: "/escalas-disponibilidade",               isActive: false },
     { label: "Relatórios",         to: "/relatorios-equilibrio",                 isActive: false },
   ]);
 
@@ -2511,7 +2482,6 @@ function EscalasPage() {
           indisponibilidades={indisponibilidades}
           funcaoRestricoes={funcaoRestricoes}
           membroMissaRestricoes={membroMissaRestricoes}
-          dispPorMissa={dispPorMissa}
           incompatibilidades={membroIncompat}
           preferenciaisSolene={preferenciaisSolene ?? []}
           paroquiaConfig={paroquiaConfig ?? null}
@@ -2604,7 +2574,6 @@ function EscalasPage() {
               incompatibilidades={membroIncompat}
               missasPadrao={missasPadrao}
               membroMissaRestricoes={membroMissaRestricoes}
-              dispPorMissa={dispPorMissa}
               paroquiaConfig={paroquiaConfig}
               preferenciaisSolene={preferenciaisSolene}
               initialEditMode={detailEditMode}
@@ -4852,7 +4821,7 @@ function CalendarioView({
 function EscalaDetail({
   escala, ministerios, membros, funcoes, atribuicoes, removidos, membroMinisterios, assignmentHistory,
   membroAtuacoes,
-  indisponibilidades, funcaoRestricoes, incompatibilidades, missasPadrao, membroMissaRestricoes, dispPorMissa = {}, paroquiaConfig,
+  indisponibilidades, funcaoRestricoes, incompatibilidades, missasPadrao, membroMissaRestricoes, paroquiaConfig,
   paroquiaNome, initialEditMode, comunidades, tiposMissa, isSaving, onSave,
   onDelete, onAddFuncao, onRemoveFuncao, onAtribuir, onRemoverAtribuicao, onRemoverPublicada, onStatusChange, onNotificarVaga,
   preferenciaisSolene, hasPendingMemberChanges, onApplyPendingMemberChanges,
@@ -4869,10 +4838,8 @@ function EscalaDetail({
   indisponibilidades: IndispRow[];
   funcaoRestricoes: FuncaoRestricao[];
   incompatibilidades: { membro_a_id: string; membro_b_id: string }[];
-  missasPadrao: { id: string; dia_semana: number; hora_inicio: string | null; exige_disponibilidade?: boolean; recorrencia?: any }[];
+  missasPadrao: { id: string; dia_semana: number; hora_inicio: string | null }[];
   membroMissaRestricoes: Record<string, string[]>;
-  /** missa_padrao_id → respostas do formulário de disponibilidade (missas opt-in) */
-  dispPorMissa?: Record<string, DisponibilidadeMissa[]>;
   paroquiaConfig: ParoquiaConfigRaw;
   paroquiaNome: string;
   preferenciaisSolene?: { ministerio_id: string; membro_id: string }[];
@@ -5432,13 +5399,9 @@ function EscalaDetail({
       if (escalaHora && mp.hora_inicio) return mp.hora_inicio.slice(0, 5) === escalaHora;
       return true;
     });
-    const missaRestricaoIndisp = [
-      ...missasMatch.flatMap((mp) =>
-        (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
-      ),
-      // Missa opt-in (6h): só quem declarou disponibilidade para a data
-      ...bloqueiosOptInCelebracao(missasPadrao, escala.data, escala.hora_inicio, membros.map((m) => m.id), dispPorMissa),
-    ];
+    const missaRestricaoIndisp = missasMatch.flatMap((mp) =>
+      (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
+    );
 
     const membrosComAtuacoes = membros.map((m) => ({
       ...m,
@@ -5581,13 +5544,9 @@ function EscalaDetail({
       if (escalaHora && mp.hora_inicio) return mp.hora_inicio.slice(0, 5) === escalaHora;
       return true;
     });
-    const missaRestricaoIndispSugerir = [
-      ...missasMatchSugerir.flatMap((mp) =>
-        (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
-      ),
-      // Missa opt-in (6h): só quem declarou disponibilidade para a data
-      ...bloqueiosOptInCelebracao(missasPadrao, escala.data, escala.hora_inicio, membros.map((m) => m.id), dispPorMissa),
-    ];
+    const missaRestricaoIndispSugerir = missasMatchSugerir.flatMap((mp) =>
+      (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
+    );
 
     const membrosComAtuacoes = membros.map((m) => ({ ...m, atuacao_ids: membroAtuacoes[m.id] ?? [] }));
     const resultado = generateEscalaWithAlertas(
@@ -5677,13 +5636,9 @@ function EscalaDetail({
       if (escalaHoraDebug && mp.hora_inicio) return mp.hora_inicio.slice(0, 5) === escalaHoraDebug;
       return true;
     });
-    const missaRestricaoIndispDebug = [
-      ...missasMatchDebug.flatMap((mp) =>
-        (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
-      ),
-      // Missa opt-in (6h): só quem declarou disponibilidade para a data
-      ...bloqueiosOptInCelebracao(missasPadrao, escala.data, escala.hora_inicio, membros.map((m) => m.id), dispPorMissa),
-    ];
+    const missaRestricaoIndispDebug = missasMatchDebug.flatMap((mp) =>
+      (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: escala.data }))
+    );
 
     const membrosComAtuacoes = membros.map((m) => ({ ...m, atuacao_ids: membroAtuacoes[m.id] ?? [] }));
     const funcoesPedidoDebug = funcoes.map((f) => ({
