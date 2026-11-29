@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { useMembroAuth } from "@/hooks/use-membro-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { WhatsAppOptInBanner } from "@/components/WhatsAppOptInBanner";
+import { ConsultaDisponibilidadeCTA } from "@/components/portal/ConsultaDisponibilidadeCTA";
 import { getLiturgicalDays } from "@/lib/liturgical-calendar";
 import { useRankingPos } from "@/lib/ranking";
 import { useLiturgiaHoje } from "@/hooks/use-liturgia";
@@ -369,6 +370,9 @@ function PortalMembroHome() {
 
       {/* ── Pop-up de adesão WhatsApp (só para quem ainda não autorizou) ── */}
       <WhatsAppOptInBanner membroId={membro.id} />
+
+      {/* ── Consulta extraordinária de disponibilidade (só aparece se houver uma aberta e sem resposta) ── */}
+      <ConsultaDisponibilidadeCTA membroId={membro.id} />
 
       {/* ── Banner de aniversário (só aparece no dia do próprio membro) ── */}
       {isAniversario && (

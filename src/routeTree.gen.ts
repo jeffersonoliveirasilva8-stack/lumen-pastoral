@@ -28,6 +28,7 @@ import { Route as AuthenticatedCalendarioRouteImport } from './routes/_authentic
 import { Route as AuthenticatedComunicacaoPastoralRouteImport } from './routes/_authenticated/comunicacao-pastoral'
 import { Route as AuthenticatedConfiguracoesRouteImport } from './routes/_authenticated/configuracoes'
 import { Route as AuthenticatedConfiguracoesEscalasRouteImport } from './routes/_authenticated/configuracoes-escalas'
+import { Route as AuthenticatedConsultasDisponibilidadeRouteImport } from './routes/_authenticated/consultas-disponibilidade'
 import { Route as AuthenticatedEscalasRouteImport } from './routes/_authenticated/escalas'
 import { Route as AuthenticatedEspiritualidadeRouteImport } from './routes/_authenticated/espiritualidade'
 import { Route as AuthenticatedFormacoesRouteImport } from './routes/_authenticated/formacoes'
@@ -61,6 +62,7 @@ import { Route as ParoquiaSlugRouteImport } from './routes/paroquia.$slug'
 import { Route as PortalMembroAjudaRouteImport } from './routes/portal-membro/ajuda'
 import { Route as PortalMembroCalendarioRouteImport } from './routes/portal-membro/calendario'
 import { Route as PortalMembroCompletarCadastroRouteImport } from './routes/portal-membro/completar-cadastro'
+import { Route as PortalMembroDisponibilidadeRouteImport } from './routes/portal-membro/disponibilidade'
 import { Route as PortalMembroEscalasRouteImport } from './routes/portal-membro/escalas'
 import { Route as PortalMembroEventosRouteImport } from './routes/portal-membro/eventos'
 import { Route as PortalMembroHomeRouteImport } from './routes/portal-membro/home'
@@ -181,6 +183,12 @@ const AuthenticatedConfiguracoesEscalasRoute =
   AuthenticatedConfiguracoesEscalasRouteImport.update({
     id: '/configuracoes-escalas',
     path: '/configuracoes-escalas',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
+const AuthenticatedConsultasDisponibilidadeRoute =
+  AuthenticatedConsultasDisponibilidadeRouteImport.update({
+    id: '/consultas-disponibilidade',
+    path: '/consultas-disponibilidade',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
 const AuthenticatedEscalasRoute = AuthenticatedEscalasRouteImport.update({
@@ -360,6 +368,12 @@ const PortalMembroCompletarCadastroRoute =
     path: '/completar-cadastro',
     getParentRoute: () => PortalMembroRoute,
   } as any)
+const PortalMembroDisponibilidadeRoute =
+  PortalMembroDisponibilidadeRouteImport.update({
+    id: '/disponibilidade',
+    path: '/disponibilidade',
+    getParentRoute: () => PortalMembroRoute,
+  } as any)
 const PortalMembroEscalasRoute = PortalMembroEscalasRouteImport.update({
   id: '/escalas',
   path: '/escalas',
@@ -507,6 +521,7 @@ export interface FileRoutesByFullPath {
   '/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/escalas': typeof AuthenticatedEscalasRoute
   '/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/formacoes': typeof AuthenticatedFormacoesRoute
@@ -540,6 +555,7 @@ export interface FileRoutesByFullPath {
   '/portal-membro/ajuda': typeof PortalMembroAjudaRoute
   '/portal-membro/calendario': typeof PortalMembroCalendarioRoute
   '/portal-membro/completar-cadastro': typeof PortalMembroCompletarCadastroRoute
+  '/portal-membro/disponibilidade': typeof PortalMembroDisponibilidadeRoute
   '/portal-membro/escalas': typeof PortalMembroEscalasRoute
   '/portal-membro/eventos': typeof PortalMembroEventosRoute
   '/portal-membro/home': typeof PortalMembroHomeRoute
@@ -584,6 +600,7 @@ export interface FileRoutesByTo {
   '/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/escalas': typeof AuthenticatedEscalasRoute
   '/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/formacoes': typeof AuthenticatedFormacoesRoute
@@ -617,6 +634,7 @@ export interface FileRoutesByTo {
   '/portal-membro/ajuda': typeof PortalMembroAjudaRoute
   '/portal-membro/calendario': typeof PortalMembroCalendarioRoute
   '/portal-membro/completar-cadastro': typeof PortalMembroCompletarCadastroRoute
+  '/portal-membro/disponibilidade': typeof PortalMembroDisponibilidadeRoute
   '/portal-membro/escalas': typeof PortalMembroEscalasRoute
   '/portal-membro/eventos': typeof PortalMembroEventosRoute
   '/portal-membro/home': typeof PortalMembroHomeRoute
@@ -663,6 +681,7 @@ export interface FileRoutesById {
   '/_authenticated/comunicacao-pastoral': typeof AuthenticatedComunicacaoPastoralRoute
   '/_authenticated/configuracoes': typeof AuthenticatedConfiguracoesRouteWithChildren
   '/_authenticated/configuracoes-escalas': typeof AuthenticatedConfiguracoesEscalasRoute
+  '/_authenticated/consultas-disponibilidade': typeof AuthenticatedConsultasDisponibilidadeRoute
   '/_authenticated/escalas': typeof AuthenticatedEscalasRoute
   '/_authenticated/espiritualidade': typeof AuthenticatedEspiritualidadeRoute
   '/_authenticated/formacoes': typeof AuthenticatedFormacoesRoute
@@ -696,6 +715,7 @@ export interface FileRoutesById {
   '/portal-membro/ajuda': typeof PortalMembroAjudaRoute
   '/portal-membro/calendario': typeof PortalMembroCalendarioRoute
   '/portal-membro/completar-cadastro': typeof PortalMembroCompletarCadastroRoute
+  '/portal-membro/disponibilidade': typeof PortalMembroDisponibilidadeRoute
   '/portal-membro/escalas': typeof PortalMembroEscalasRoute
   '/portal-membro/eventos': typeof PortalMembroEventosRoute
   '/portal-membro/home': typeof PortalMembroHomeRoute
@@ -742,6 +762,7 @@ export interface FileRouteTypes {
     | '/comunicacao-pastoral'
     | '/configuracoes'
     | '/configuracoes-escalas'
+    | '/consultas-disponibilidade'
     | '/escalas'
     | '/espiritualidade'
     | '/formacoes'
@@ -775,6 +796,7 @@ export interface FileRouteTypes {
     | '/portal-membro/ajuda'
     | '/portal-membro/calendario'
     | '/portal-membro/completar-cadastro'
+    | '/portal-membro/disponibilidade'
     | '/portal-membro/escalas'
     | '/portal-membro/eventos'
     | '/portal-membro/home'
@@ -819,6 +841,7 @@ export interface FileRouteTypes {
     | '/comunicacao-pastoral'
     | '/configuracoes'
     | '/configuracoes-escalas'
+    | '/consultas-disponibilidade'
     | '/escalas'
     | '/espiritualidade'
     | '/formacoes'
@@ -852,6 +875,7 @@ export interface FileRouteTypes {
     | '/portal-membro/ajuda'
     | '/portal-membro/calendario'
     | '/portal-membro/completar-cadastro'
+    | '/portal-membro/disponibilidade'
     | '/portal-membro/escalas'
     | '/portal-membro/eventos'
     | '/portal-membro/home'
@@ -897,6 +921,7 @@ export interface FileRouteTypes {
     | '/_authenticated/comunicacao-pastoral'
     | '/_authenticated/configuracoes'
     | '/_authenticated/configuracoes-escalas'
+    | '/_authenticated/consultas-disponibilidade'
     | '/_authenticated/escalas'
     | '/_authenticated/espiritualidade'
     | '/_authenticated/formacoes'
@@ -930,6 +955,7 @@ export interface FileRouteTypes {
     | '/portal-membro/ajuda'
     | '/portal-membro/calendario'
     | '/portal-membro/completar-cadastro'
+    | '/portal-membro/disponibilidade'
     | '/portal-membro/escalas'
     | '/portal-membro/eventos'
     | '/portal-membro/home'
@@ -1115,6 +1141,13 @@ declare module '@tanstack/react-router' {
       path: '/configuracoes-escalas'
       fullPath: '/configuracoes-escalas'
       preLoaderRoute: typeof AuthenticatedConfiguracoesEscalasRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/consultas-disponibilidade': {
+      id: '/_authenticated/consultas-disponibilidade'
+      path: '/consultas-disponibilidade'
+      fullPath: '/consultas-disponibilidade'
+      preLoaderRoute: typeof AuthenticatedConsultasDisponibilidadeRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/escalas': {
@@ -1348,6 +1381,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortalMembroCompletarCadastroRouteImport
       parentRoute: typeof PortalMembroRoute
     }
+    '/portal-membro/disponibilidade': {
+      id: '/portal-membro/disponibilidade'
+      path: '/disponibilidade'
+      fullPath: '/portal-membro/disponibilidade'
+      preLoaderRoute: typeof PortalMembroDisponibilidadeRouteImport
+      parentRoute: typeof PortalMembroRoute
+    }
     '/portal-membro/escalas': {
       id: '/portal-membro/escalas'
       path: '/escalas'
@@ -1545,6 +1585,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedComunicacaoPastoralRoute: typeof AuthenticatedComunicacaoPastoralRoute
   AuthenticatedConfiguracoesRoute: typeof AuthenticatedConfiguracoesRouteWithChildren
   AuthenticatedConfiguracoesEscalasRoute: typeof AuthenticatedConfiguracoesEscalasRoute
+  AuthenticatedConsultasDisponibilidadeRoute: typeof AuthenticatedConsultasDisponibilidadeRoute
   AuthenticatedEscalasRoute: typeof AuthenticatedEscalasRoute
   AuthenticatedEspiritualidadeRoute: typeof AuthenticatedEspiritualidadeRoute
   AuthenticatedFormacoesRoute: typeof AuthenticatedFormacoesRoute
@@ -1577,6 +1618,8 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedConfiguracoesRoute: AuthenticatedConfiguracoesRouteWithChildren,
   AuthenticatedConfiguracoesEscalasRoute:
     AuthenticatedConfiguracoesEscalasRoute,
+  AuthenticatedConsultasDisponibilidadeRoute:
+    AuthenticatedConsultasDisponibilidadeRoute,
   AuthenticatedEscalasRoute: AuthenticatedEscalasRoute,
   AuthenticatedEspiritualidadeRoute: AuthenticatedEspiritualidadeRoute,
   AuthenticatedFormacoesRoute: AuthenticatedFormacoesRoute,
@@ -1624,6 +1667,7 @@ interface PortalMembroRouteChildren {
   PortalMembroAjudaRoute: typeof PortalMembroAjudaRoute
   PortalMembroCalendarioRoute: typeof PortalMembroCalendarioRoute
   PortalMembroCompletarCadastroRoute: typeof PortalMembroCompletarCadastroRoute
+  PortalMembroDisponibilidadeRoute: typeof PortalMembroDisponibilidadeRoute
   PortalMembroEscalasRoute: typeof PortalMembroEscalasRoute
   PortalMembroEventosRoute: typeof PortalMembroEventosRoute
   PortalMembroHomeRoute: typeof PortalMembroHomeRoute
@@ -1639,6 +1683,7 @@ const PortalMembroRouteChildren: PortalMembroRouteChildren = {
   PortalMembroAjudaRoute: PortalMembroAjudaRoute,
   PortalMembroCalendarioRoute: PortalMembroCalendarioRoute,
   PortalMembroCompletarCadastroRoute: PortalMembroCompletarCadastroRoute,
+  PortalMembroDisponibilidadeRoute: PortalMembroDisponibilidadeRoute,
   PortalMembroEscalasRoute: PortalMembroEscalasRoute,
   PortalMembroEventosRoute: PortalMembroEventosRoute,
   PortalMembroHomeRoute: PortalMembroHomeRoute,
