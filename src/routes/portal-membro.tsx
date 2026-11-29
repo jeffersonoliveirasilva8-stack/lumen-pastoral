@@ -485,11 +485,15 @@ function PortalMembroLayout() {
         </main>
       </div>
 
-      <WelcomeGuide isCoordenador={
-        membro.tipo_acesso === "vice" ||
-        membro.tipo_acesso === "coordenador" ||
-        membro.tipo_acesso === "administrador"
-      } />
+      <WelcomeGuide
+        membroId={membro.id}
+        adiar={!profileCompleteness?.complete}
+        isCoordenador={
+          membro.tipo_acesso === "vice" ||
+          membro.tipo_acesso === "coordenador" ||
+          membro.tipo_acesso === "administrador"
+        }
+      />
 
       {/* ── Drawer "Mais" ── */}
       <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
