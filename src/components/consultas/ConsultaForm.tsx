@@ -17,6 +17,7 @@ import {
   DIA_SEMANA_CURTO,
   LIMITE_DATAS,
   dataComDia,
+  datasRecorrentes,
   expandirDatas,
   sugerirTipoMissaAtilio,
 } from "@/lib/consulta-disponibilidade";
@@ -40,6 +41,7 @@ export type ConsultaEdicao = {
   filtro_ministerio_ids: string[];
   filtro_atuacao_ids: string[];
   datas: string[];
+  recorrente?: boolean;
   funcoes: { ministerio_id: string; quantidade: number }[];
 };
 
@@ -122,6 +124,8 @@ export function ConsultaForm({
   const [extras, setExtras] = useState<string[]>([]);
   const [excluidas, setExcluidas] = useState<string[]>([]);
   const [novaData, setNovaData] = useState("");
+  // Sem data final: o membro responde por dia da semana, até a coordenação encerrar.
+  const [recorrente, setRecorrente] = useState(false);
 
   const { data: ministerios = [] } = useQuery<Opcao[]>({
     queryKey: ["cons-ministerios", paroquiaId],
@@ -180,8 +184,13 @@ export function ConsultaForm({
       setFuncoes(consulta.funcoes);
       setInicio("");
       setFim("");
-      setDiasSemana([]);
-      setExtras(consulta.datas);
+      setRecorrente(!!consulta.recorrente);
+      setDiasSemana(
+        consulta.recorrente
+          ? consulta.datas.map((d) => new Date(`${d}T00:00:00Z`).getUTCDay())
+          : [],
+      );
+      setExtras(consulta.recorrente ? [] : consulta.datas);
       setExcluidas([]);
     } else {
       setTitulo("");
@@ -195,6 +204,7 @@ export function ConsultaForm({
       setFiltroMin([]);
       setFiltroAtu([]);
       setFuncoes([]);
+      setRecorrente(false);
       setInicio("");
       setFim("");
       setDiasSemana([]);
@@ -234,8 +244,10 @@ export function ConsultaForm({
     () =>
       parcial
         ? (consulta?.datas ?? [])
-        : expandirDatas({ inicio, fim, diasSemana, extras, excluidas }),
-    [parcial, consulta, inicio, fim, diasSemana, extras, excluidas],
+        : recorrente
+          ? datasRecorrentes(diasSemana)
+          : expandirDatas({ inicio, fim, diasSemana, extras, excluidas }),
+    [parcial, consulta, recorrente, inicio, fim, diasSemana, extras, excluidas],
   );
 
   const funcaoIds = funcoes.map((f) => f.ministerio_id);
@@ -295,6 +307,7 @@ export function ConsultaForm({
       filtro_ministerio_ids: filtroMin,
       filtro_atuacao_ids: filtroAtu,
       datas,
+      recorrente,
       funcoes,
     };
   }
@@ -302,7 +315,12 @@ export function ConsultaForm({
   const salvar = useMutation({
     mutationFn: async (publicar: boolean) => {
       if (!parcial) {
-        if (datas.length === 0) throw new Error("Escolha ao menos uma data.");
+        if (datas.length === 0)
+          throw new Error(
+            recorrente
+              ? "Escolha ao menos um dia da semana."
+              : "Escolha ao menos uma data: preencha o período (de/até) e os dias da semana, ou adicione uma data avulsa.",
+          );
         if (datas.length > LIMITE_DATAS)
           throw new Error(`No máximo ${LIMITE_DATAS} datas por consulta.`);
         if (funcoes.length === 0)
@@ -477,7 +495,22 @@ export function ConsultaForm({
               <p className="text-sm font-medium flex items-center gap-2">
                 <CalendarPlus className="h-4 w-4" /> Datas da celebração
               </p>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                <Chip ativo={!recorrente} onClick={() => setRecorrente(false)}>
+                  Datas definidas
+                </Chip>
+                <Chip ativo={recorrente} onClick={() => setRecorrente(true)}>
+                  Sem data final (toda semana)
+                </Chip>
+              </div>
+              {recorrente && (
+                <p className="text-xs text-muted-foreground">
+                  Para celebrações que se repetem sem data para terminar. O
+                  membro responde por dia da semana e função, e vale até você
+                  encerrar a consulta.
+                </p>
+              )}
+              <div className={recorrente ? "hidden" : "grid grid-cols-2 gap-3"}>
                 <div>
                   <Label className="text-xs">Período: de</Label>
                   <Input
@@ -499,7 +532,11 @@ export function ConsultaForm({
                 </div>
               </div>
               <div>
-                <Label className="text-xs">Dias da semana do período</Label>
+                <Label className="text-xs">
+                  {recorrente
+                    ? "Dias da semana da celebração"
+                    : "Dias da semana do período"}
+                </Label>
                 <div className="flex flex-wrap gap-1.5 mt-1">
                   {DIA_SEMANA_CURTO.map((d, i) => (
                     <Chip
@@ -518,7 +555,7 @@ export function ConsultaForm({
                   </Chip>
                 </div>
               </div>
-              <div className="flex items-end gap-2">
+              <div className={recorrente ? "hidden" : "flex items-end gap-2"}>
                 <div className="flex-1">
                   <Label className="text-xs">Adicionar data avulsa</Label>
                   <Input
@@ -539,9 +576,9 @@ export function ConsultaForm({
               </div>
               <div>
                 <p className="text-xs text-muted-foreground mb-1">
-                  {datas.length} {datas.length === 1 ? "data" : "datas"} na
-                  consulta (máx. {LIMITE_DATAS}). Toque no X para retirar uma
-                  data.
+                  {recorrente
+                    ? `${datas.length} ${datas.length === 1 ? "dia" : "dias"} da semana na consulta.`
+                    : `${datas.length} ${datas.length === 1 ? "data" : "datas"} na consulta (máx. ${LIMITE_DATAS}). Toque no X para retirar uma data.`}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {datas.map((d) => (
@@ -550,13 +587,15 @@ export function ConsultaForm({
                       className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 text-xs"
                     >
                       {dataComDia(d)}
-                      <button
-                        type="button"
-                        aria-label={`Retirar ${d}`}
-                        onClick={() => retirarData(d)}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                      {!recorrente && (
+                        <button
+                          type="button"
+                          aria-label={`Retirar ${d}`}
+                          onClick={() => retirarData(d)}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>

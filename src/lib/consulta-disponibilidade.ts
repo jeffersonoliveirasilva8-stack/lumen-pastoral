@@ -50,8 +50,26 @@ export function dataCurta(iso: string): string {
   return `${d}/${m}`;
 }
 
-/** "2026-12-07" → "Seg 07/12" */
+/**
+ * Consulta recorrente (sem data final, migration 248): as "datas" são a semana
+ * de referência 01/01/2001 (segunda) a 07/01/2001 (domingo); cada uma
+ * representa um dia da semana que se repete.
+ */
+export function ehDiaSemanaReferencia(iso: string): boolean {
+  return /^2001-01-0[1-7]$/.test(iso);
+}
+
+/** Dias da semana (0=Dom..6=Sáb) → datas de referência ordenadas (seg..dom). */
+export function datasRecorrentes(diasSemana: number[]): string[] {
+  return [...new Set(diasSemana)]
+    .map((d) => (d === 0 ? 7 : d))
+    .sort((a, b) => a - b)
+    .map((n) => `2001-01-0${n}`);
+}
+
+/** "2026-12-07" → "Seg 07/12"; dia de referência recorrente → "Segunda-feira" */
 export function dataComDia(iso: string): string {
+  if (ehDiaSemanaReferencia(iso)) return DIA_SEMANA_LONGO[diaDaSemana(iso)];
   return `${DIA_SEMANA_CURTO[diaDaSemana(iso)]} ${dataCurta(iso)}`;
 }
 
@@ -198,7 +216,9 @@ export function linhasCsv(
       const add = (lista: PainelDestinatario[], rot: string) =>
         lista.forEach((m) =>
           linhas.push([
-            data.split("-").reverse().join("/"),
+            ehDiaSemanaReferencia(data)
+              ? "toda semana"
+              : data.split("-").reverse().join("/"),
             DIA_SEMANA_LONGO[diaDaSemana(data)],
             f.nome,
             m.nome,

@@ -7,6 +7,9 @@ import {
   montarMatriz,
   diaDaSemana,
   linhasCsv,
+  datasRecorrentes,
+  dataComDia,
+  ehDiaSemanaReferencia,
   type PainelDestinatario,
   type PainelResposta,
 } from "./consulta-disponibilidade";
@@ -200,5 +203,51 @@ describe("montarMatriz", () => {
       "Pode",
     ]);
     expect(l.length).toBe(3);
+  });
+});
+
+describe("consulta recorrente (sem data final)", () => {
+  it("seg a sáb viram as datas de referência ordenadas", () => {
+    expect(datasRecorrentes([6, 1, 2, 3, 4, 5])).toEqual([
+      "2001-01-01",
+      "2001-01-02",
+      "2001-01-03",
+      "2001-01-04",
+      "2001-01-05",
+      "2001-01-06",
+    ]);
+    expect(datasRecorrentes([0])).toEqual(["2001-01-07"]);
+    expect(datasRecorrentes([])).toEqual([]);
+  });
+  it("rotula como dia da semana e não como data", () => {
+    expect(dataComDia("2001-01-01")).toBe("Segunda-feira");
+    expect(dataComDia("2001-01-07")).toBe("Domingo");
+    expect(dataComDia("2026-12-07")).toBe("Seg 07/12");
+    expect(ehDiaSemanaReferencia("2001-01-08")).toBe(false);
+  });
+  it("CSV marca 'toda semana' nas datas de referência", () => {
+    const ana: PainelDestinatario = {
+      membro_id: "ana",
+      nome: "Ana",
+      ministerio_ids: ["a"],
+      respondido_em: "x",
+      observacao: null,
+    };
+    const m = montarMatriz(
+      ["2001-01-01"],
+      ["a"],
+      [ana],
+      [
+        {
+          membro_id: "ana",
+          data: "2001-01-01",
+          ministerio_id: "a",
+          disponivel: true,
+        },
+      ],
+    );
+    const l = linhasCsv(["2001-01-01"], [{ ministerio_id: "a", nome: "A" }], m);
+    expect(l[1][0]).toBe("toda semana");
+    expect(l[1][1]).toBe("Segunda-feira");
   });
 });
