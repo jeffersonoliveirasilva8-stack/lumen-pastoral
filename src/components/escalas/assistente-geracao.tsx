@@ -31,6 +31,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { bloqueiosOptInCelebracao, type DisponibilidadeMissa } from "@/lib/disponibilidade-missa";
 
 // ─── Constantes de atuação pastoral ──────────────────────────────────────────
 const ATUACAO_ACOLITO_ID     = "4d1c4d7e-e7ea-4bd2-8a3e-4783c521b081";
@@ -61,6 +62,8 @@ type MissaPadrao = {
   tem_adoracao: boolean;
   tem_bispo: boolean;
   recorrencia: any;
+  /** Missa opt-in (ex.: 6h): só entra quem declarou disponibilidade */
+  exige_disponibilidade?: boolean;
 };
 
 type IndispRow = {
@@ -209,6 +212,8 @@ export type AssistenteGeracaoProps = {
   indisponibilidades: IndispRow[];
   funcaoRestricoes: FuncaoRestricao[];
   membroMissaRestricoes: Record<string, string[]>;
+  /** missa_padrao_id → respostas do formulário de disponibilidade (missas opt-in) */
+  dispPorMissa?: Record<string, DisponibilidadeMissa[]>;
   paroquiaConfig: ParoquiaConfig | null;
   /** Pares de membros incompatíveis — mesma semântica de membro_incompatibilidades */
   incompatibilidades: { membro_a_id: string; membro_b_id: string }[];
@@ -479,7 +484,7 @@ export function AssistenteGeracaoEscalas({
   open, onClose, paroquiaId, profileId,
   membros, ministerios, missasPadrao,
   membroMinisterios, membroAtuacoes, assignmentHistory,
-  indisponibilidades, funcaoRestricoes, membroMissaRestricoes,
+  indisponibilidades, funcaoRestricoes, membroMissaRestricoes, dispPorMissa = {},
   incompatibilidades, preferenciaisSolene,
   paroquiaConfig, onSuccess,
 }: AssistenteGeracaoProps) {
@@ -503,6 +508,12 @@ export function AssistenteGeracaoEscalas({
 
   // ── Queries de funções ────────────────────────────────────────────────────
   const mpIds = missasPadrao.map((m) => m.id);
+
+  // Missa opt-in (6h): bloqueia quem não declarou disponibilidade válida na data
+  const todosMembroIds = useMemo(() => membros.map((m) => m.id), [membros]);
+  function bloqueiosOptIn(cel: { data: string; hora_inicio: string | null; missaPadraoId?: string | null }) {
+    return bloqueiosOptInCelebracao(missasPadrao, cel.data, cel.hora_inicio, todosMembroIds, dispPorMissa, cel.missaPadraoId);
+  }
 
   const { data: missaPadraoFuncoesData = [] } = useQuery({
     queryKey: ["missa-padrao-funcoes-all", paroquiaId, mpIds.length],
@@ -755,9 +766,19 @@ export function AssistenteGeracaoEscalas({
         }
 
         // 3. Indisponibilidade — incluindo tipo "intervalo" e "periodo" (P0.3)
-        const semIndisp = semRestrDia.filter((m) => !membroEstaBloqueado(m.id, cel.data, indisponibilidades, cel.hora_inicio));
-        if (semIndisp.length === 0) {
+        const semIndispBase = semRestrDia.filter((m) => !membroEstaBloqueado(m.id, cel.data, indisponibilidades, cel.hora_inicio));
+        if (semIndispBase.length === 0) {
           cs.push({ celebracaoTitulo: cel.titulo, ministerioNome: funcao.ministerio_nome, motivo: "todos_indisponiveis" });
+          continue;
+        }
+
+        // 3b. Missa opt-in (6h): só quem declarou disponibilidade para a data
+        const optInBloq = bloqueiosOptIn(cel);
+        const semIndisp = optInBloq.length > 0
+          ? semIndispBase.filter((m) => !membroEstaBloqueado(m.id, cel.data, optInBloq as IndispMin[]))
+          : semIndispBase;
+        if (semIndisp.length === 0) {
+          cs.push({ celebracaoTitulo: cel.titulo, ministerioNome: funcao.ministerio_nome, motivo: "todos_indisponiveis", detalhe: "Ninguém com esta função declarou disponibilidade para este dia" });
           continue;
         }
 
@@ -856,7 +877,7 @@ export function AssistenteGeracaoEscalas({
             .flatMap((mp) => (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: cel.data })))
         : (missaCel ? (membroMissaRestricoes[missaCel.id] ?? []) : [])
             .map((mid) => ({ membro_id: mid, data: cel.data }));
-      const indispCel = [...indisponibilidades, ...restDiaCel];
+      const indispCel = [...indisponibilidades, ...restDiaCel, ...bloqueiosOptIn(cel)];
       for (const m of membrosEfetivos) {
         // restricoes_dia_semana é penalidade SUAVE no motor (–20 pts), não exclusão.
         // Manter como hard aqui impedia membros com restrição em todos os dias do mês
@@ -973,9 +994,13 @@ export function AssistenteGeracaoEscalas({
         : [];
       const missaRestricaoIndisp = (missa ? (membroMissaRestricoes[missa.id] ?? []) : [])
         .map((mid) => ({ membro_id: mid, data: cel.data }));
-      const indispParaGeracao = cel.esporadico
-        ? [...indisponibilidades, ...restDiaEsporadico]
-        : [...indisponibilidades, ...missaRestricaoIndisp];
+      const indispParaGeracao = [
+        ...(cel.esporadico
+          ? [...indisponibilidades, ...restDiaEsporadico]
+          : [...indisponibilidades, ...missaRestricaoIndisp]),
+        // Missa opt-in (6h): só quem declarou disponibilidade para a data
+        ...bloqueiosOptIn(cel),
+      ];
       // indispParaOportunidades omite membro_missa_restricoes para alinhar com a RPC,
       // que não verifica essa tabela ao calcular oportunidades históricas.
       // O motor continua usando indispParaGeracao (com missaRestricaoIndisp) para bloqueio real.
@@ -1302,7 +1327,7 @@ export function AssistenteGeracaoEscalas({
                   .flatMap((mp) => (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: cel.data })))
               : (missaCel ? (membroMissaRestricoes[missaCel.id] ?? []) : [])
                   .map((mid) => ({ membro_id: mid, data: cel.data }));
-            return membroEstaBloqueado(m.id, cel.data, [...indisponibilidades, ...(restDiaCel as IndispRow[])]);
+            return membroEstaBloqueado(m.id, cel.data, [...indisponibilidades, ...(restDiaCel as IndispRow[]), ...(bloqueiosOptIn(cel) as IndispRow[])]);
           });
         const motivo = !temVinculo
           ? "Sem vínculo com nenhuma função presente no período."

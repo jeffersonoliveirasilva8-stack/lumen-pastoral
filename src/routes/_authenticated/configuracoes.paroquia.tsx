@@ -123,6 +123,8 @@ type MissaPadrao = {
   solene: boolean;
   tem_adoracao: boolean;
   tem_bispo: boolean;
+  /** Missa opt-in: só escala quem declarou disponibilidade no portal (migration 246) */
+  exige_disponibilidade: boolean;
   observacoes: string | null;
   ativo: boolean;
   ordem: number;
@@ -232,7 +234,7 @@ const FUNCOES_PADRAO = [
 const EMPTY_MISSA: Omit<MissaPadrao, "id" | "ordem"> = {
   nome: "", dia_semana: 0, hora_inicio: "", hora_fim: null, local: null,
   tipo: "missa", tipo_missa_id: null, recorrencia: { tipo: "semanal" },
-  solene: false, tem_adoracao: false, tem_bispo: false, observacoes: null, ativo: true,
+  solene: false, tem_adoracao: false, tem_bispo: false, exige_disponibilidade: false, observacoes: null, ativo: true,
 };
 
 const RECORRENCIAS: { value: Recorrencia["tipo"]; label: string }[] = [
@@ -2337,10 +2339,11 @@ function MissasTab({ paroquiaId }: { paroquiaId: string }) {
     queryFn: async () => {
       const { data } = await anyDb
         .from("missas_padrao")
-        .select("id, nome, dia_semana, hora_inicio, hora_fim, local, tipo, tipo_missa_id, recorrencia, solene, tem_adoracao, tem_bispo, ativo, ordem")
+        .select("*")
         .eq("paroquia_id", paroquiaId)
         .order("dia_semana").order("ordem");
-      return ((data ?? []) as unknown) as MissaPadrao[];
+      // select("*") para não quebrar antes da migration 246 (exige_disponibilidade)
+      return ((data ?? []) as any[]).map((m) => ({ ...m, exige_disponibilidade: !!m.exige_disponibilidade })) as MissaPadrao[];
     },
   });
 
@@ -2522,6 +2525,7 @@ function MissasTab({ paroquiaId }: { paroquiaId: string }) {
       solene: m.solene,
       tem_adoracao: m.tem_adoracao,
       tem_bispo: m.tem_bispo,
+      exige_disponibilidade: m.exige_disponibilidade,
       observacoes: m.observacoes ?? null,
       ativo: true,
     });
@@ -2538,6 +2542,7 @@ function MissasTab({ paroquiaId }: { paroquiaId: string }) {
       tipo_missa_id: m.tipo_missa_id,
       recorrencia: m.recorrencia ?? { tipo: "semanal" },
       solene: m.solene, tem_adoracao: m.tem_adoracao, tem_bispo: m.tem_bispo,
+      exige_disponibilidade: m.exige_disponibilidade,
       observacoes: m.observacoes ?? null, ativo: m.ativo,
     });
     setSheetOpen(true);
@@ -2778,6 +2783,7 @@ function SortableMissaRow({
           {m.solene && <span className="text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 border border-amber-500/25">Solene</span>}
           {m.tem_adoracao && <Badge variant="secondary" className="text-xs">Adoração</Badge>}
           {m.tem_bispo && <Badge variant="secondary" className="text-xs">Bispo</Badge>}
+          {m.exige_disponibilidade && <Badge variant="secondary" className="text-xs">Por disponibilidade</Badge>}
         </div>
         <p className="text-xs text-muted-foreground mt-0.5">
           {m.hora_inicio ? m.hora_inicio.slice(0, 5) : ""}
@@ -2943,6 +2949,15 @@ function MissaForm({
             <Switch checked={!!form[key]} onCheckedChange={(v) => f(key, v)} />
           </div>
         ))}
+        <div className="flex items-start justify-between gap-3 pt-1 border-t border-border/60">
+          <div>
+            <span className="text-sm">Escalar só quem declarou disponibilidade</span>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              A missa aparece no formulário "Minha disponibilidade" do portal e o gerador só escala quem marcou este dia.
+            </p>
+          </div>
+          <Switch checked={!!form.exige_disponibilidade} onCheckedChange={(v) => f("exige_disponibilidade", v)} />
+        </div>
       </div>
 
       {/* Observações */}
