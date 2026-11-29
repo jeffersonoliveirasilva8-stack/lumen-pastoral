@@ -5,8 +5,12 @@
 // cliente (`dados`) não é usado no fluxo central, para que ninguém consiga
 // mandar WhatsApp com conteúdo arbitrário para a coordenação.
 //
-// Também confere que quem chamou é o autor do evento (solicitante, voluntário
-// ou o próprio membro novo). Chamadas com service_role pulam essa checagem.
+// Garantias antes de qualquer envio:
+//   - autoria: quem chamou é o autor do evento (service_role pula a checagem)
+//   - estado: a substituição/membro ainda está no estado que o evento descreve
+//   - paróquia: escala, substituição e membros envolvidos são da mesma paróquia
+//   - dados completos: falta de informação essencial ou erro de consulta
+//     cancelam o envio (nunca sai mensagem com "—" no lugar de um dado)
 
 import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { type EventoTipo } from "../_shared/whatsapp-contracts.ts";
@@ -25,6 +29,13 @@ export function isEventoCoordenacao(e: string): e is EventoCoordenacao {
   return Object.prototype.hasOwnProperty.call(EVENTOS_COORDENACAO, e);
 }
 
+/** Estados da substituição em que cada evento ainda faz sentido. */
+export const ESTADOS_VALIDOS: Record<Exclude<EventoCoordenacao, "membro_pendente">, readonly string[]> = {
+  nova_substituicao: ["solicitada", "com_voluntario"], // pedido ainda em aberto
+  novo_voluntario:   ["com_voluntario"],               // voluntário registrado, aguardando aprovação
+  recusa_escala:     ["solicitada", "com_voluntario"], // recusa gerou vaga ainda em aberto
+};
+
 export type EventoResolvido = {
   paroquiaId: string;
   eventoTipo: EventoTipo;
@@ -34,9 +45,37 @@ export type EventoResolvido = {
   autorMembroId: string;
 };
 
-export type ResolucaoErro = { erro: string; status: number };
+/**
+ * Motivos de não envio:
+ *   400 ref_invalido · 403 Forbidden · 404 *_nao_encontrad*
+ *   409 estado_invalido / paroquia_divergente · 422 dados_incompletos
+ *   500 erro_consulta (falha do banco — o chamador pode usar o fallback)
+ */
+export type ResolucaoErro = { erro: string; status: number; detalhe?: string };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+class ErroResolucao extends Error {
+  constructor(readonly r: ResolucaoErro) { super(r.erro); }
+}
+
+/** Executa a consulta e lança ErroResolucao em erro do Supabase. */
+async function buscar<T>(
+  rotulo: string,
+  q: PromiseLike<{ data: T | null; error: { message: string } | null }>,
+): Promise<T | null> {
+  const { data, error } = await q;
+  if (error) throw new ErroResolucao({ erro: "erro_consulta", status: 500, detalhe: `${rotulo}: ${error.message}` });
+  return data;
+}
+
+function incompleto(campo: string): never {
+  throw new ErroResolucao({ erro: "dados_incompletos", status: 422, detalhe: campo });
+}
+
+function texto(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
 
 /**
  * @param callerMembroIds membros.id do usuário que chamou; null = service_role
@@ -49,66 +88,123 @@ export async function resolverEvento(
   callerMembroIds: string[] | null,
   appUrl: string,
 ): Promise<EventoResolvido | ResolucaoErro> {
-  if (!UUID_RE.test(refId)) return { erro: "ref_id inválido", status: 400 };
-  const eventoTipo = EVENTOS_COORDENACAO[evento];
-  const autorizado = (id: string | null | undefined) =>
-    callerMembroIds === null || (!!id && callerMembroIds.includes(id));
-
-  if (evento === "membro_pendente") {
-    const { data: m } = await db
-      .from("membros")
-      .select("id, nome, email, paroquia_id")
-      .eq("id", refId)
-      .maybeSingle();
-    if (!m) return { erro: "membro_nao_encontrado", status: 404 };
-    if (!autorizado(m.id)) return { erro: "Forbidden", status: 403 };
-    const paroquiaNome = await nomeParoquia(db, m.paroquia_id);
-    return {
-      paroquiaId: m.paroquia_id,
-      eventoTipo,
-      eventoRefId: m.id,
-      autorMembroId: m.id,
-      contexto: {
-        nome_membro:   m.nome ?? "—",
-        email:         m.email ?? undefined,
-        paroquia_nome: paroquiaNome,
-        link_painel:   `${appUrl}/membros`,
-      },
-    };
+  if (!UUID_RE.test(refId)) return { erro: "ref_invalido", status: 400 };
+  try {
+    return evento === "membro_pendente"
+      ? await resolverMembroPendente(db, refId, callerMembroIds, appUrl)
+      : await resolverSubstituicao(db, evento, refId, callerMembroIds, appUrl);
+  } catch (e) {
+    if (e instanceof ErroResolucao) return e.r;
+    return { erro: "erro_consulta", status: 500, detalhe: String(e) };
   }
+}
 
-  // Demais eventos partem de uma substituição
-  const { data: sub } = await db
+function autorizado(callerMembroIds: string[] | null, id: string | null | undefined): boolean {
+  return callerMembroIds === null || (!!id && callerMembroIds.includes(id));
+}
+
+async function resolverMembroPendente(
+  db: SupabaseClient,
+  refId: string,
+  callerMembroIds: string[] | null,
+  appUrl: string,
+): Promise<EventoResolvido | ResolucaoErro> {
+  const m = await buscar("membro", db
+    .from("membros")
+    .select("id, nome, email, paroquia_id, ativo")
+    .eq("id", refId)
+    .maybeSingle()) as { id: string; nome: string | null; email: string | null; paroquia_id: string | null; ativo: boolean } | null;
+  if (!m) return { erro: "membro_nao_encontrado", status: 404 };
+  if (!autorizado(callerMembroIds, m.id)) return { erro: "Forbidden", status: 403 };
+  if (m.ativo !== true) return { erro: "estado_invalido", status: 409, detalhe: "membro inativo" };
+  if (!m.paroquia_id) incompleto("membro.paroquia_id");
+  const nome = texto(m.nome) ?? incompleto("membro.nome");
+  const paroquiaNome = await nomeParoquia(db, m.paroquia_id);
+
+  return {
+    paroquiaId: m.paroquia_id,
+    eventoTipo: EVENTOS_COORDENACAO.membro_pendente,
+    eventoRefId: m.id,
+    autorMembroId: m.id,
+    contexto: {
+      nome_membro:   nome,
+      email:         texto(m.email) ?? undefined,
+      paroquia_nome: paroquiaNome,
+      link_painel:   `${appUrl}/membros`,
+    },
+  };
+}
+
+type SubRow = {
+  id: string; paroquia_id: string | null; escala_membro_id: string | null;
+  solicitante_id: string | null; substituto_id: string | null;
+  motivo_solicitacao: string | null; status: string;
+};
+
+async function resolverSubstituicao(
+  db: SupabaseClient,
+  evento: Exclude<EventoCoordenacao, "membro_pendente">,
+  refId: string,
+  callerMembroIds: string[] | null,
+  appUrl: string,
+): Promise<EventoResolvido | ResolucaoErro> {
+  const eventoTipo = EVENTOS_COORDENACAO[evento];
+  const sub = await buscar("substituicao", db
     .from("substituicoes")
     .select("id, paroquia_id, escala_membro_id, solicitante_id, substituto_id, motivo_solicitacao, status")
     .eq("id", refId)
-    .maybeSingle();
+    .maybeSingle()) as SubRow | null;
   if (!sub) return { erro: "substituicao_nao_encontrada", status: 404 };
 
+  // Autoria antes de revelar qualquer detalhe de estado
   const autorId = evento === "novo_voluntario" ? sub.substituto_id : sub.solicitante_id;
-  if (!autorId) return { erro: "substituicao_sem_voluntario", status: 409 };
-  if (!autorizado(autorId)) return { erro: "Forbidden", status: 403 };
+  if (!autorId || !autorizado(callerMembroIds, autorId)) return { erro: "Forbidden", status: 403 };
 
-  const { data: em } = await db
+  if (!ESTADOS_VALIDOS[evento].includes(sub.status)) {
+    return { erro: "estado_invalido", status: 409, detalhe: `substituicao.status=${sub.status}` };
+  }
+  if (!sub.paroquia_id) incompleto("substituicao.paroquia_id");
+  if (!sub.escala_membro_id) incompleto("substituicao.escala_membro_id");
+
+  const em = await buscar("escala_membro", db
     .from("escala_membros")
-    .select("escala_id, ministerio_id")
+    .select("escala_id, ministerio_id, membro_id, status")
     .eq("id", sub.escala_membro_id)
-    .maybeSingle();
-  const { data: esc } = em?.escala_id
-    ? await db.from("escalas").select("titulo, data, hora_inicio").eq("id", em.escala_id).maybeSingle()
-    : { data: null };
-  const { data: min } = em?.ministerio_id
-    ? await db.from("ministerios").select("nome").eq("id", em.ministerio_id).maybeSingle()
-    : { data: null };
+    .maybeSingle()) as { escala_id: string | null; ministerio_id: string | null; membro_id: string | null; status: string | null } | null;
+  if (!em) incompleto("escala_membro");
+  if (!em.escala_id) incompleto("escala_membro.escala_id");
+  if (!em.ministerio_id) incompleto("escala_membro.ministerio_id");
+  if (evento === "recusa_escala" && em.status !== "recusado") {
+    return { erro: "estado_invalido", status: 409, detalhe: `escala_membro.status=${em.status}` };
+  }
 
-  const solicitante = await nomeMembro(db, sub.solicitante_id);
+  const esc = await buscar("escala", db
+    .from("escalas")
+    .select("titulo, data, hora_inicio, paroquia_id")
+    .eq("id", em.escala_id)
+    .maybeSingle()) as { titulo: string | null; data: string | null; hora_inicio: string | null; paroquia_id: string | null } | null;
+  if (!esc) incompleto("escala");
+  if (esc.paroquia_id && esc.paroquia_id !== sub.paroquia_id) {
+    return { erro: "paroquia_divergente", status: 409, detalhe: "escala" };
+  }
+  const data = esc.data ? formatarData(esc.data) : null;
+  if (!data) incompleto("escala.data");
+
+  const min = await buscar("ministerio", db
+    .from("ministerios")
+    .select("nome")
+    .eq("id", em.ministerio_id)
+    .maybeSingle()) as { nome: string | null } | null;
+  const ministerio = texto(min?.nome) ?? incompleto("ministerio.nome");
+
+  const solicitante = await membroDaParoquia(db, sub.solicitante_id, sub.paroquia_id, "solicitante");
   const paroquiaNome = await nomeParoquia(db, sub.paroquia_id);
 
   const base = {
-    escala:        esc?.titulo || "Escala",
-    data_escala:   esc?.data ? formatarData(esc.data) : "—",
-    hora_escala:   esc?.hora_inicio ? formatarHora(esc.hora_inicio) : undefined,
-    ministerio:    min?.nome ?? "—",
+    escala:        texto(esc.titulo) ?? ministerio,
+    data_escala:   data,
+    hora_escala:   esc.hora_inicio ? formatarHora(esc.hora_inicio) : undefined,
+    ministerio,
     paroquia_nome: paroquiaNome,
     link_painel:   `${appUrl}/substituicoes`,
   };
@@ -116,18 +212,18 @@ export async function resolverEvento(
   if (evento === "nova_substituicao") {
     return {
       paroquiaId: sub.paroquia_id, eventoTipo, eventoRefId: sub.id, autorMembroId: autorId,
-      contexto: { ...base, nome_solicitante: solicitante, motivo: sub.motivo_solicitacao ?? undefined },
+      contexto: { ...base, nome_solicitante: solicitante, motivo: texto(sub.motivo_solicitacao) ?? undefined },
     };
   }
   if (evento === "recusa_escala") {
     return {
       paroquiaId: sub.paroquia_id, eventoTipo, eventoRefId: sub.id, autorMembroId: autorId,
-      contexto: { ...base, nome_membro: solicitante, motivo: sub.motivo_solicitacao ?? undefined },
+      contexto: { ...base, nome_membro: solicitante, motivo: texto(sub.motivo_solicitacao) ?? undefined },
     };
   }
   // novo_voluntario: dedup por (substituição, voluntário) — se o 1º voluntário
   // sair e outro entrar, a coordenação é avisada de novo.
-  const voluntario = await nomeMembro(db, autorId);
+  const voluntario = await membroDaParoquia(db, autorId, sub.paroquia_id, "voluntario");
   return {
     paroquiaId: sub.paroquia_id,
     eventoTipo,
@@ -137,10 +233,10 @@ export async function resolverEvento(
   };
 }
 
-/** "YYYY-MM-DD" → "DD/MM/YYYY"; devolve o texto original se fora do formato. */
-export function formatarData(iso: string): string {
+/** "YYYY-MM-DD" → "DD/MM/YYYY"; null se fora do formato. */
+export function formatarData(iso: string): string | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
-  return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso || "—");
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : null;
 }
 
 /** "HH:MM:SS" → "HH:MM". */
@@ -148,14 +244,28 @@ export function formatarHora(h: string): string {
   return (h ?? "").slice(0, 5);
 }
 
-async function nomeMembro(db: SupabaseClient, id: string | null): Promise<string> {
-  if (!id) return "—";
-  const { data } = await db.from("membros").select("nome").eq("id", id).maybeSingle();
-  return data?.nome ?? "—";
+/** Nome do membro, exigindo que exista e seja da mesma paróquia. */
+async function membroDaParoquia(
+  db: SupabaseClient, id: string | null, paroquiaId: string, rotulo: string,
+): Promise<string> {
+  if (!id) incompleto(rotulo);
+  const m = await buscar(rotulo, db
+    .from("membros")
+    .select("nome, paroquia_id")
+    .eq("id", id)
+    .maybeSingle()) as { nome: string | null; paroquia_id: string | null } | null;
+  if (!m) incompleto(rotulo);
+  if (m.paroquia_id !== paroquiaId) {
+    throw new ErroResolucao({ erro: "paroquia_divergente", status: 409, detalhe: rotulo });
+  }
+  return texto(m.nome) ?? incompleto(`${rotulo}.nome`);
 }
 
-async function nomeParoquia(db: SupabaseClient, id: string | null): Promise<string> {
-  if (!id) return "paróquia";
-  const { data } = await db.from("paroquias").select("nome").eq("id", id).maybeSingle();
-  return data?.nome ?? "paróquia";
+async function nomeParoquia(db: SupabaseClient, id: string): Promise<string> {
+  const p = await buscar("paroquia", db
+    .from("paroquias")
+    .select("nome")
+    .eq("id", id)
+    .maybeSingle()) as { nome: string | null } | null;
+  return texto(p?.nome) ?? incompleto("paroquia.nome");
 }

@@ -13,9 +13,25 @@
 //   CW-11 resolverEvento membro_pendente e recusa_escala
 //   CW-12 renderMensagem dos 4 eventos de coordenação
 //   CW-13 validatePayload aceita os novos evento_tipo (send-whatsapp também os entende)
+//   CW-14 chaveTelefone: formatos equivalentes → mesma chave; dedup usa a chave
+//   CW-15 falha parcial: uns recebem, outros falham; reenvio só tenta quem falhou
+//   CW-16 fallback CallMeBot: nunca para número que já recebeu pelo central
+//   CW-17 fallback CallMeBot: matriz de decisão (legado, erro, recusado, entregue…)
+//   CW-18 eventos.ts: erro de consulta → erro_consulta (500), nada é enviado
+//   CW-19 eventos.ts: dado essencial ausente → dados_incompletos (422)
+//   CW-20 eventos.ts: estado da substituição/membro validado por tipo de evento
+//   CW-21 eventos.ts: isolamento por paróquia (solicitante/escala de outra paróquia)
+//   CW-22 erro ao buscar a coordenação → resumo.erro e fallback por erro_central
 
 import { assert, assertEquals, assertMatch } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { notificarCoordenacaoWhatsApp, selecionarDestinatarios, uuidDeterministico } from "../_shared/coord-whatsapp.ts";
+import {
+  chaveTelefone,
+  decidirFallbackCallMeBot,
+  notificarCoordenacaoWhatsApp,
+  type ResumoCoordenacao,
+  selecionarDestinatarios,
+  uuidDeterministico,
+} from "../_shared/coord-whatsapp.ts";
 import { renderMensagem, validatePayload } from "../_shared/whatsapp-contracts.ts";
 import type { IWhatsAppProvider, SendResult } from "../_shared/whatsapp-provider.ts";
 import { resolverEvento } from "./eventos.ts";
@@ -24,7 +40,7 @@ import { resolverEvento } from "./eventos.ts";
 
 type Row = Record<string, unknown>;
 
-function fakeDb(tables: Record<string, Row[]>) {
+function fakeDb(tables: Record<string, Row[]>, falharTabelas: string[] = []) {
   tables.whatsapp_sends ??= [];
   let seq = 0;
 
@@ -39,7 +55,8 @@ function fakeDb(tables: Record<string, Row[]>) {
       order(_k: string) { return q; },
       insert(row: Row) { op = "insert"; payload = row; return q; },
       update(p: Row) { op = "update"; payload = p; return q; },
-      run() {
+      run(): { data: Row[]; error: { message: string } | null } {
+        if (falharTabelas.includes(table)) return { data: [], error: { message: `falha simulada em ${table}` } };
         const rows = tables[table] ?? [];
         if (op === "insert") {
           const r = { id: `send-${++seq}`, ...payload };
@@ -50,7 +67,7 @@ function fakeDb(tables: Record<string, Row[]>) {
         if (op === "update") { hit.forEach((r) => Object.assign(r, payload)); return { data: hit, error: null }; }
         return { data: hit, error: null };
       },
-      maybeSingle() { const { data } = q.run(); return Promise.resolve({ data: data[0] ?? null, error: null }); },
+      maybeSingle() { const { data, error } = q.run(); return Promise.resolve({ data: data[0] ?? null, error }); },
       single() { const { data } = q.run(); return Promise.resolve({ data: data[0] ?? null, error: data[0] ? null : { message: "0 rows" } }); },
       then(res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) {
         return Promise.resolve(q.run()).then(res, rej);
@@ -83,9 +100,10 @@ function fakeDb(tables: Record<string, Row[]>) {
 class FakeProvider implements IWhatsAppProvider {
   readonly name = "fake";
   enviados: Array<{ tel: string; msg: string }> = [];
-  constructor(private falhar = false) {}
+  /** falhar=true: todos falham; Set: só esses telefones falham (falha parcial). */
+  constructor(private falhar: boolean | Set<string> = false) {}
   send(tel: string, msg: string): Promise<SendResult> {
-    if (this.falhar) return Promise.resolve({ ok: false, status: "failed", httpStatus: 500, detail: "boom" });
+    if (this.falhar === true || (this.falhar instanceof Set && this.falhar.has(tel))) return Promise.resolve({ ok: false, status: "failed", httpStatus: 500, detail: "boom" });
     this.enviados.push({ tel, msg });
     return Promise.resolve({ ok: true, providerRef: "ref-" + this.enviados.length });
   }
@@ -108,7 +126,7 @@ function membro(id: string, extra: Row = {}): Row {
   };
 }
 
-function cenario() {
+function cenario(falharTabelas: string[] = []) {
   return fakeDb({
     paroquias: [{ id: P, nome: "Paróquia São José" }],
     membros: [
@@ -129,10 +147,10 @@ function cenario() {
       id: SUB, paroquia_id: P, escala_membro_id: EM, solicitante_id: "m1", substituto_id: "m2",
       motivo_solicitacao: "Viagem a trabalho", status: "com_voluntario",
     }],
-    escala_membros: [{ id: EM, escala_id: ESC, ministerio_id: MIN }],
-    escalas: [{ id: ESC, titulo: "Missa de Natal", data: "2026-12-24", hora_inicio: "20:00:00" }],
+    escala_membros: [{ id: EM, escala_id: ESC, ministerio_id: MIN, membro_id: "m1", status: "recusado" }],
+    escalas: [{ id: ESC, titulo: "Missa de Natal", data: "2026-12-24", hora_inicio: "20:00:00", paroquia_id: P }],
     ministerios: [{ id: MIN, nome: "Leitor" }],
-  });
+  }, falharTabelas);
 }
 
 const ctxSub = {
@@ -292,4 +310,195 @@ Deno.test("CW-13 validatePayload aceita os novos evento_tipo", () => {
       membro_id: P, paroquia_id: P, evento_tipo: t, evento_ref_id: SUB, context: {},
     }), null);
   }
+});
+
+// ── CW-14 a CW-22: revisão do PR #27 ─────────────────────────────────────────
+
+Deno.test("CW-14 chaveTelefone: formatos equivalentes → mesma chave", () => {
+  const cel = "5511988887777";
+  for (const f of [
+    "5511988887777", "+55 (11) 98888-7777", "11988887777", "(11) 98888-7777",
+    "011 98888-7777", "0055 11 98888-7777", "551188887777", "1188887777", "01188887777",
+  ]) assertEquals(chaveTelefone(f), cel, f);
+  // fixo (começa em 2–5) não ganha o 9
+  assertEquals(chaveTelefone("(11) 3333-4444"), "551133334444");
+  assertEquals(chaveTelefone("551133334444"), "551133334444");
+  // inválidos
+  assertEquals(chaveTelefone("123"), "");
+  assertEquals(chaveTelefone(null), "");
+  assertEquals(chaveTelefone("1234567890123456"), "");
+  // dedup usa a chave: celular com e sem 9 e sem DDI = mesma pessoa
+  const rows = [
+    { id: "a", nome: "A", whatsapp_opt_in: true, whatsapp_telefone: "551188887777" },
+    { id: "b", nome: "B", whatsapp_opt_in: true, whatsapp_telefone: "(11) 98888-7777" },
+    { id: "c", nome: "C", whatsapp_opt_in: true, whatsapp_telefone: "+55 11 3333-4444" },
+  ];
+  assertEquals(selecionarDestinatarios(rows).map((r) => r.id), ["a", "c"]);
+});
+
+function telDe(db: { tables: Record<string, Row[]> }, id: string): string {
+  return (db.tables.membros as Row[]).find((m) => m.id === id)!.whatsapp_telefone as string;
+}
+
+Deno.test("CW-15 falha parcial: uns recebem, outros falham; reenvio só tenta quem falhou", async () => {
+  const db = cenario();
+  const input = { paroquiaId: P, eventoTipo: "coord_nova_substituicao" as const, eventoRefId: SUB, contexto: ctxSub };
+  const prov = new FakeProvider(new Set([telDe(db, "v1")]));   // só o vice falha
+  const r1 = await notificarCoordenacaoWhatsApp(db, prov, input);
+  assertEquals([r1.destinatarios, r1.enviados, r1.falhas], [3, 2, 1]);
+  const porId = Object.fromEntries(r1.resultados.map((x) => [x.membro_id, x]));
+  assert(porId.c1.enviado && porId.a1.enviado && !porId.v1.enviado);
+  const sends = db.tables.whatsapp_sends as Row[];
+  assertEquals(sends.filter((x) => x.status === "sent").length, 2);
+  assertEquals(sends.filter((x) => x.status === "failed").map((x) => x.membro_id), ["v1"]);
+
+  // reenvio do mesmo evento com o provider ok: só o vice recebe; c1/a1 bloqueados por dedup
+  const prov2 = new FakeProvider();
+  const r2 = await notificarCoordenacaoWhatsApp(db, prov2, input);
+  assertEquals([r2.enviados, r2.pulados, r2.falhas], [1, 2, 0]);
+  assertEquals(prov2.enviados.map((e) => e.tel), [telDe(db, "v1")]);
+  // cada coordenador tem exatamente 1 'sent' para o evento
+  for (const id of ["c1", "v1", "a1"]) {
+    assertEquals(sends.filter((x) => x.membro_id === id && x.status === "sent").length, 1, id);
+  }
+});
+
+Deno.test("CW-16 fallback CallMeBot não duplica quem já recebeu pelo central", async () => {
+  const db = cenario();
+  const input = { paroquiaId: P, eventoTipo: "coord_nova_substituicao" as const, eventoRefId: SUB, contexto: ctxSub };
+  const r = await notificarCoordenacaoWhatsApp(db, new FakeProvider(new Set([telDe(db, "v1")])), input);
+  const telC1 = telDe(db, "c1");                       // c1 recebeu
+  const telV1 = telDe(db, "v1");                       // v1 falhou
+
+  // CallMeBot é o número do c1 (em outro formato) → não reenvia
+  const formatoC1 = "+" + telC1.slice(0, 2) + " (" + telC1.slice(2, 4) + ") " + telC1.slice(4);
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, formatoC1),
+    { enviar: false, motivo: "ja_recebeu_central" });
+  // CallMeBot é o número do v1 (que falhou) → fallback cobre a falha parcial
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, telV1),
+    { enviar: true, motivo: "falha_parcial" });
+  // número de fora da coordenação → fallback por falha parcial
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, "5521977776666"),
+    { enviar: true, motivo: "falha_parcial" });
+
+  // reenvio: c1 aparece como 'duplicado' (já recebeu antes) → continua sem fallback para c1
+  const r2 = await notificarCoordenacaoWhatsApp(db, new FakeProvider(), input);
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r2 }, telC1),
+    { enviar: false, motivo: "ja_recebeu_central" });
+  // e agora todos receberam → nenhum fallback
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r2 }, "5521977776666"),
+    { enviar: false, motivo: "entregue_central" });
+});
+
+Deno.test("CW-17 fallback CallMeBot: matriz de decisão", () => {
+  const vazio: ResumoCoordenacao = { destinatarios: 0, enviados: 0, pulados: 0, falhas: 0, resultados: [] };
+  const todosFalharam: ResumoCoordenacao = {
+    destinatarios: 2, enviados: 0, pulados: 0, falhas: 2,
+    resultados: [
+      { membro_id: "x", enviado: false, pulado: false, motivo: "provider_failed", telefone_chave: "5511911112222" },
+      { membro_id: "y", enviado: false, pulado: false, motivo: "provider_failed", telefone_chave: "5511933334444" },
+    ],
+  };
+  const cmb = "5521977776666";
+  assertEquals(decidirFallbackCallMeBot({ tipo: "nao_usado" }, cmb).motivo, "legado");
+  assertEquals(decidirFallbackCallMeBot({ tipo: "erro_infra" }, cmb).motivo, "erro_central");
+  assertEquals(decidirFallbackCallMeBot({ tipo: "recusado" }, cmb), { enviar: false, motivo: "evento_recusado" });
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: vazio }, cmb).motivo, "sem_destinatarios");
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: { ...vazio, erro: "x" } }, cmb).motivo, "erro_central");
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: todosFalharam }, cmb).motivo, "nenhum_recebeu");
+  // falhou para o próprio número do CallMeBot → fallback ainda envia (não recebeu)
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: todosFalharam }, "11911112222").enviar, true);
+});
+
+Deno.test("CW-18 eventos.ts: erro de consulta → erro_consulta (500)", async () => {
+  for (const t of ["substituicoes", "escala_membros", "escalas", "ministerios", "membros", "paroquias"]) {
+    const ev = await resolverEvento(cenario([t]), "nova_substituicao", SUB, null, APP);
+    assertEquals((ev as { erro: string }).erro, "erro_consulta", t);
+    assertEquals((ev as { status: number }).status, 500, t);
+  }
+  const NOVO = "88888888-8888-4888-8888-888888888888";
+  const db = cenario(["paroquias"]);
+  (db.tables.membros as Row[]).push(membro(NOVO, { tipo_acesso: "membro", nome: "Fábio" }));
+  assertEquals((await resolverEvento(db, "membro_pendente", NOVO, [NOVO], APP) as { erro: string }).erro, "erro_consulta");
+});
+
+Deno.test("CW-19 eventos.ts: dado essencial ausente → dados_incompletos (422)", async () => {
+  const casos: Array<[string, (db: { tables: Record<string, Row[]> }) => void]> = [
+    ["ministerio",        (db) => { db.tables.ministerios = []; }],
+    ["ministerio.nome",   (db) => { db.tables.ministerios[0].nome = "  "; }],
+    ["escala",            (db) => { db.tables.escalas = []; }],
+    ["escala.data",       (db) => { db.tables.escalas[0].data = null; }],
+    ["escala_membro",     (db) => { db.tables.escala_membros = []; }],
+    ["solicitante.nome",  (db) => { (db.tables.membros as Row[]).find((m) => m.id === "m1")!.nome = null; }],
+    ["paroquia.nome",     (db) => { db.tables.paroquias = []; }],
+  ];
+  for (const [rotulo, mutar] of casos) {
+    const db = cenario();
+    mutar(db);
+    const ev = await resolverEvento(db, "nova_substituicao", SUB, ["m1"], APP);
+    assertEquals((ev as { erro: string }).erro, "dados_incompletos", rotulo);
+    assertEquals((ev as { status: number }).status, 422, rotulo);
+  }
+  const db = cenario();
+  (db.tables.membros as Row[]).find((m) => m.id === "m2")!.nome = "";
+  assertEquals((await resolverEvento(db, "novo_voluntario", SUB, ["m2"], APP) as { erro: string }).erro, "dados_incompletos");
+  // título ausente não é essencial: usa o nome da função
+  const db2 = cenario();
+  db2.tables.escalas[0].titulo = null;
+  const ok = await resolverEvento(db2, "nova_substituicao", SUB, ["m1"], APP);
+  assert(!("erro" in ok));
+  assertEquals(ok.contexto.escala, "Leitor");
+});
+
+Deno.test("CW-20 eventos.ts: estado validado por tipo de evento", async () => {
+  const comStatus = (status: string) => { const db = cenario(); db.tables.substituicoes[0].status = status; return db; };
+  for (const st of ["aprovada", "rejeitada", "cancelada"]) {
+    for (const [ev, autor] of [["nova_substituicao", "m1"], ["recusa_escala", "m1"], ["novo_voluntario", "m2"]] as const) {
+      const r = await resolverEvento(comStatus(st), ev, SUB, [autor], APP);
+      assertEquals((r as { erro: string }).erro, "estado_invalido", `${ev}/${st}`);
+    }
+  }
+  // novo_voluntario exige com_voluntario
+  assertEquals((await resolverEvento(comStatus("solicitada"), "novo_voluntario", SUB, ["m2"], APP) as { erro: string }).erro, "estado_invalido");
+  // nova_substituicao aceita solicitada e com_voluntario
+  assert(!("erro" in await resolverEvento(comStatus("solicitada"), "nova_substituicao", SUB, ["m1"], APP)));
+  assert(!("erro" in await resolverEvento(comStatus("com_voluntario"), "nova_substituicao", SUB, ["m1"], APP)));
+  // recusa_escala exige escala_membros.status = 'recusado'
+  const db = cenario(); db.tables.escala_membros[0].status = "confirmado";
+  assertEquals((await resolverEvento(db, "recusa_escala", SUB, ["m1"], APP) as { erro: string }).erro, "estado_invalido");
+  // membro_pendente exige membro ativo
+  const NOVO = "88888888-8888-4888-8888-888888888888";
+  const db2 = cenario();
+  (db2.tables.membros as Row[]).push(membro(NOVO, { tipo_acesso: "membro", nome: "Fábio", ativo: false }));
+  assertEquals((await resolverEvento(db2, "membro_pendente", NOVO, null, APP) as { erro: string }).erro, "estado_invalido");
+  // autoria é checada antes do estado (não revela estado a terceiros)
+  assertEquals((await resolverEvento(comStatus("aprovada"), "nova_substituicao", SUB, ["m2"], APP) as { erro: string }).erro, "Forbidden");
+});
+
+Deno.test("CW-21 eventos.ts: isolamento por paróquia", async () => {
+  const db = cenario();
+  (db.tables.membros as Row[]).find((m) => m.id === "m1")!.paroquia_id = P2;
+  assertEquals((await resolverEvento(db, "nova_substituicao", SUB, ["m1"], APP) as { erro: string }).erro, "paroquia_divergente");
+  const db2 = cenario();
+  db2.tables.escalas[0].paroquia_id = P2;
+  assertEquals((await resolverEvento(db2, "nova_substituicao", SUB, ["m1"], APP) as { erro: string }).erro, "paroquia_divergente");
+  // e o envio só alcança coordenação da paróquia do evento (c-outra é de P2)
+  const r = await notificarCoordenacaoWhatsApp(cenario(), new FakeProvider(), {
+    paroquiaId: P2, eventoTipo: "coord_nova_substituicao", eventoRefId: SUB, contexto: ctxSub,
+  });
+  assertEquals(r.resultados.map((x) => x.membro_id), ["c-outra"]);
+});
+
+Deno.test("CW-22 erro ao buscar a coordenação → resumo.erro e fallback erro_central", async () => {
+  const db = cenario();
+  const prov = new FakeProvider();
+  // falha só na leitura de membros (o gate/insert não chegam a rodar)
+  const dbFalha = fakeDb(db.tables, ["membros"]);
+  const r = await notificarCoordenacaoWhatsApp(dbFalha, prov, {
+    paroquiaId: P, eventoTipo: "coord_nova_substituicao", eventoRefId: SUB, contexto: ctxSub,
+  });
+  assertEquals(r.erro, "erro_consulta_coordenacao");
+  assertEquals(prov.enviados.length, 0);
+  assertEquals((db.tables.whatsapp_sends as Row[]).length, 0);
+  assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, "5521977776666").motivo, "erro_central");
 });

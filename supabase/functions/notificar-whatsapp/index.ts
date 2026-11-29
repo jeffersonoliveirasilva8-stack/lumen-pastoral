@@ -15,9 +15,11 @@
 //   send-whatsapp: _pode_enviar_whatsapp → whatsapp_sends → NotificationSrvProvider
 //   (ver _shared/coord-whatsapp.ts). O conteúdo vem do banco, não de `dados`.
 //
-// Legado (CallMeBot, número fixo CALLMEBOT_PHONE):
-//   Continua ativo em paralelo como fallback até o fluxo central ser validado
-//   em produção. Para desligar: secret COORD_WHATSAPP_CALLMEBOT=off.
+// Fallback (CallMeBot, número fixo CALLMEBOT_PHONE), até validar o central:
+//   dispara só se o central não cobriu a coordenação (erro de banco/provider,
+//   nenhum destinatário, falha total ou parcial) e nunca para um número que já
+//   recebeu pelo central. Ver decidirFallbackCallMeBot em _shared/coord-whatsapp.ts.
+//   Para desligar: secret COORD_WHATSAPP_CALLMEBOT=off.
 //   Eventos só-legado: "substituicao_aprovada", "teste", e chamadas sem ref_id
 //   (versões antigas do app em cache).
 //
@@ -25,9 +27,13 @@
 
 // @ts-ignore
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { assertProviderConfigured } from "../_shared/whatsapp-contracts.ts";
+import { assertProviderConfigured, renderMensagem, type TemplateContext } from "../_shared/whatsapp-contracts.ts";
 import { createProvider } from "../_shared/whatsapp-provider.ts";
-import { notificarCoordenacaoWhatsApp, type ResumoCoordenacao } from "../_shared/coord-whatsapp.ts";
+import {
+  decidirFallbackCallMeBot,
+  type EstadoCentral,
+  notificarCoordenacaoWhatsApp,
+} from "../_shared/coord-whatsapp.ts";
 import { isEventoCoordenacao, resolverEvento } from "./eventos.ts";
 
 const CORS = {
@@ -163,38 +169,43 @@ Deno.serve(async (req) => {
     }
 
     // ── 1. Fluxo central: WhatsApp individual para cada pessoa da coordenação ──
+    let estado: EstadoCentral = { tipo: "nao_usado" };
     let central: ResumoCentral | null = null;
+    let mensagemFallback: string | null = null;
     if (isEventoCoordenacao(evento) && ref_id) {
       const r = await enviarCentral(evento, ref_id, callerUserId);
-      if ("erro" in r) {
-        central = { erro: r.erro };
-      } else {
-        // paróquia confirmada pelo banco — usada também no push abaixo
-        paroquia_id = r.paroquiaId;
-        // resposta ao navegador sem ids/motivos individuais da coordenação
-        central = { destinatarios: r.destinatarios, enviados: r.enviados, pulados: r.pulados, falhas: r.falhas };
-      }
+      estado = r.estado;
+      central = r.publico;
+      mensagemFallback = r.mensagemFallback;
+      // paróquia confirmada pelo banco — usada também no push abaixo
+      if (r.paroquiaId) paroquia_id = r.paroquiaId;
     }
 
-    // ── 2. Legado CallMeBot (fallback até validar o fluxo central) ───────────
+    // ── 2. Fallback CallMeBot (até validar o fluxo central em produção) ──────
+    //    Só dispara quando o central não cobriu a coordenação, e nunca para um
+    //    número que já recebeu pelo central (ver decidirFallbackCallMeBot).
     const phone  = Deno.env.get("CALLMEBOT_PHONE");
     const apikey = Deno.env.get("CALLMEBOT_APIKEY");
     const callmebotLigado = (Deno.env.get("COORD_WHATSAPP_CALLMEBOT") ?? "on").toLowerCase() !== "off";
-    const message = buildMessage(evento, dados);
+    const decisao = decidirFallbackCallMeBot(estado, phone);
     let ok = false;
-    let callmebot: "enviado" | "falhou" | "desligado" | "nao_configurado";
-    if (!callmebotLigado) {
+    let callmebot: string;
+    if (!decisao.enviar) {
+      callmebot = decisao.motivo;
+    } else if (!callmebotLigado) {
       callmebot = "desligado";
     } else if (!phone || !apikey) {
       callmebot = "nao_configurado";
     } else {
-      ok = await sendWhatsApp(phone, apikey, message);
+      // Quando o evento foi resolvido pelo banco, o fallback usa o texto do banco;
+      // só o caminho legado (sem ref_id / erro de banco) usa `dados` do cliente.
+      ok = await sendWhatsApp(phone, apikey, mensagemFallback ?? buildMessage(evento, dados));
       callmebot = ok ? "enviado" : "falhou";
     }
 
-    const centralOk = !!central && !("erro" in central) && central.falhas === 0;
+    const centralOk = !!central && !("erro" in central) && central.falhas === 0 && central.destinatarios > 0;
 
-    if (!central && callmebot === "nao_configurado") {
+    if (estado.tipo === "nao_usado" && callmebot === "nao_configurado") {
       return json({ ok: false, error: "CallMeBot not configured" }, 503);
     }
 
@@ -253,7 +264,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: ok || centralOk, evento, central, callmebot });
+    return json({ ok: ok || centralOk, evento, central, callmebot, fallback: decisao.motivo });
 
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
@@ -262,39 +273,63 @@ Deno.serve(async (req) => {
 
 // ── Envio pelo fluxo central ─────────────────────────────────────────────────
 type ResumoCentral =
-  | Omit<ResumoCoordenacao, "resultados">
+  | { destinatarios: number; enviados: number; pulados: number; falhas: number }
   | { erro: string };
+
+type ResultadoCentral = {
+  estado: EstadoCentral;
+  /** Resumo devolvido ao navegador — sem ids, telefones ou motivos individuais. */
+  publico: ResumoCentral;
+  paroquiaId: string | null;
+  /** Texto do banco para o fallback CallMeBot (null se o evento não foi resolvido). */
+  mensagemFallback: string | null;
+};
 
 async function enviarCentral(
   evento: Parameters<typeof resolverEvento>[1],
   refId: string,
   callerUserId: string | null,
-): Promise<(ResumoCoordenacao & { paroquiaId: string }) | { erro: string }> {
-  try {
-    assertProviderConfigured(Deno.env.get);
-  } catch (err) {
-    console.error("[notificar-whatsapp] Provider central não configurado:", String(err));
-    return { erro: "provider_nao_configurado" };
-  }
+): Promise<ResultadoCentral> {
+  const falhaInfra = (erro: string): ResultadoCentral =>
+    ({ estado: { tipo: "erro_infra" }, publico: { erro }, paroquiaId: null, mensagemFallback: null });
 
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
   // Membros do usuário que chamou (null = service_role, sem checagem de autoria)
   let callerMembroIds: string[] | null = null;
   if (callerUserId) {
-    const { data } = await db
+    const { data, error } = await db
       .from("membros")
       .select("id")
       .eq("auth_user_id", callerUserId)
       .eq("ativo", true);
+    if (error) {
+      console.error("[notificar-whatsapp] Erro ao identificar o chamador:", error.message);
+      return falhaInfra("erro_consulta");
+    }
     callerMembroIds = (data ?? []).map((m: { id: string }) => m.id);
   }
 
   const appUrl = (Deno.env.get("APP_URL") ?? "https://lumenpastoral.com.br").replace(/\/$/, "");
   const ev = await resolverEvento(db, evento, refId, callerMembroIds, appUrl);
   if ("erro" in ev) {
-    console.warn(`[notificar-whatsapp] ${evento} ${refId}: ${ev.erro}`);
-    return { erro: ev.erro };
+    console.warn(`[notificar-whatsapp] ${evento} ${refId}: ${ev.erro}${ev.detalhe ? ` (${ev.detalhe})` : ""}`);
+    if (ev.status >= 500) return falhaInfra(ev.erro);
+    return { estado: { tipo: "recusado" }, publico: { erro: ev.erro }, paroquiaId: null, mensagemFallback: null };
+  }
+
+  let mensagemFallback: string | null = null;
+  try {
+    mensagemFallback = renderMensagem(ev.eventoTipo, {
+      ...ev.contexto, nome_coordenador: "Coordenação",
+    } as unknown as TemplateContext);
+  } catch { /* fallback usa o texto legado */ }
+
+  try {
+    assertProviderConfigured(Deno.env.get);
+  } catch (err) {
+    console.error("[notificar-whatsapp] Provider central não configurado:", String(err));
+    return { ...falhaInfra("provider_nao_configurado"), paroquiaId: ev.paroquiaId, mensagemFallback };
   }
 
   const resumo = await notificarCoordenacaoWhatsApp(db, createProvider(), {
@@ -306,7 +341,15 @@ async function enviarCentral(
   });
   console.log(
     `[notificar-whatsapp] ${evento} → coordenação: ${resumo.enviados} enviados, ` +
-    `${resumo.pulados} pulados, ${resumo.falhas} falhas (de ${resumo.destinatarios})`,
+    `${resumo.pulados} pulados, ${resumo.falhas} falhas (de ${resumo.destinatarios})` +
+    (resumo.erro ? ` — ${resumo.erro}` : ""),
   );
-  return { ...resumo, paroquiaId: ev.paroquiaId };
+  return {
+    estado: { tipo: "executado", resumo },
+    publico: resumo.erro
+      ? { erro: resumo.erro }
+      : { destinatarios: resumo.destinatarios, enviados: resumo.enviados, pulados: resumo.pulados, falhas: resumo.falhas },
+    paroquiaId: ev.paroquiaId,
+    mensagemFallback,
+  };
 }
