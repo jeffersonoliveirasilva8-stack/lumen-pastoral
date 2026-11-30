@@ -1,6 +1,6 @@
 // Executar: bun test supabase/functions/_shared/whatsapp-reconciliar-core.test.ts
 import { describe, expect, test } from "bun:test";
-import { ALERTA_CRITICO_TITULO, ALERTA_TITULO, reconciliar } from "./whatsapp-reconciliar-core.ts";
+import { ALERTA_CRITICO_TITULO, ALERTA_INCERTO_TITULO, ALERTA_TITULO, reconciliar } from "./whatsapp-reconciliar-core.ts";
 import { MAX_TENTATIVAS_RESERVA } from "./whatsapp-reconciliacao.ts";
 
 const AGORA = Date.parse("2026-11-30T15:00:00Z");
@@ -45,7 +45,8 @@ function bancoFalso(sends: Linha[], extras: Opts = {}) {
       not(c: string) { filtros.push((l) => l[c] != null); return b; },
       is(c: string, v: unknown) { filtros.push((l) => (l[c] ?? null) === v); return b; },
       or(expr: string) { filtros.push(orFiltro(expr)); return b; },
-      gte(c: string, v: string) { filtros.push((l) => String(l[c] ?? "") >= v); return b; },
+      gte(c: string, v: string | number) { filtros.push((l) => typeof v === "number" ? Number(l[c] ?? 0) >= v : String(l[c] ?? "") >= v); return b; },
+      lte(c: string, v: string) { filtros.push((l) => l[c] != null && String(l[c]) <= v); return b; },
       order() { return b; },
       limit(n: number) { limite = n; return b; },
       maybeSingle() {
@@ -119,7 +120,7 @@ function deps(banco: ReturnType<typeof bancoFalso>, f: ReturnType<typeof fetchFa
   return {
     admin: banco.client, fetchFn: f.fn, supabaseUrl: "https://x.supabase.co",
     srvUrl: "https://srv.example", srvKey: "KEY", anonKey: "ANON", agora: AGORA,
-    getSecret: async () => "segredo", ...over,
+    getEnv: () => "segredo", ...over,
   };
 }
 const depoisDe = (min: number) => ({ agora: AGORA + min * 60_000 });
@@ -279,14 +280,25 @@ describe("reserva por e-mail e push", () => {
     expect(f2.chamadas.length).toBe(0);
   });
 
-  test("segredos ausentes: não envia, registra 'sem_segredo' e expõe só a presença", async () => {
+  test("segredo ausente no ambiente: não envia, registra 'sem_segredo' e expõe só a presença (sem fallback no banco)", async () => {
     const b = bancoFalso([envio("a", REF1)], { membros: membros(["a"]) });
     const f = fetchFalso({ srv: FALHOU_SRV(REF1) });
-    const r = await reconciliar(deps(b, f, { getSecret: async () => null }));
+    // o segredo pode existir só em _push_config, mas send-email/send-push só leem o ambiente:
+    // o reconciliador não pode considerá-lo presente nem chamar as funções (evita 401 enganoso).
+    const r = await reconciliar(deps(b, f, { getEnv: () => null }));
     expect(r.segredos).toEqual({ email: false, push: false });
     expect(f.enviosReserva().length).toBe(0);
     expect(b.sends[0]).toMatchObject({ reserva_status: "pendente", reserva_email_status: "sem_segredo", reserva_push_status: "sem_segredo" });
     expect(JSON.stringify(r)).not.toContain("segredo\"");
+  });
+
+  test("só um dos segredos no ambiente: usa apenas o canal com segredo", async () => {
+    const b = bancoFalso([envio("a", REF1)], { membros: membros(["a"]) });
+    const f = fetchFalso({ srv: FALHOU_SRV(REF1) });
+    const r = await reconciliar(deps(b, f, { getEnv: (n: string) => (n === "INTERNAL_EMAIL_SECRET" ? "s" : null) }));
+    expect(r.segredos).toEqual({ email: true, push: false });
+    expect(f.chamadas.some((c) => c.url.endsWith("/send-push"))).toBe(false);
+    expect(b.sends[0]).toMatchObject({ reserva_status: "concluida", reserva_canais: "email", reserva_push_status: "sem_segredo" });
   });
 });
 
@@ -318,6 +330,52 @@ describe("falha ao registrar o resultado", () => {
     expect(r.falhasRegistro).toBe(1);
     expect(f.enviosReserva().length).toBe(0);
     expect(b.sends[0].reserva_tentativas).toBe(0);
+  });
+
+  test("5ª tentativa chamou os canais mas o resultado não foi gravado: vira 'incerta' e alerta a coordenação", async () => {
+    const b = bancoFalso(
+      [envio("a", REF1, { entrega_status: "falhou", reserva_status: "pendente", reserva_tentativas: MAX_TENTATIVAS_RESERVA - 1 })],
+      { membros: membros(["a"]), falhaUpdate: (p) => "reserva_email_status" in p },
+    );
+    const f = fetchFalso();
+    const r1 = await reconciliar(deps(b, f));
+    expect(r1.falhasRegistro).toBe(1);
+    expect(f.enviosReserva().length).toBe(2); // canais chamados na 5ª tentativa
+    expect(b.sends[0]).toMatchObject({ reserva_status: "pendente", reserva_tentativas: MAX_TENTATIVAS_RESERVA });
+    expect(b.log.notificacoesInseridas.length).toBe(0);
+
+    // dentro da espera: ainda não classifica (a tentativa pode estar em andamento)
+    const fEspera = fetchFalso();
+    const rEspera = await reconciliar(deps(b, fEspera, depoisDe(10)));
+    expect(rEspera.reservasIncertas).toBe(0);
+
+    // passada a espera (60 min): marca como incerta, não reenvia e alerta
+    const f2 = fetchFalso();
+    const r2 = await reconciliar(deps(b, f2, depoisDe(61)));
+    expect(f2.enviosReserva().length).toBe(0);
+    expect(r2).toMatchObject({ reservasIncertas: 1, alertas: 1, reservas: 0 });
+    expect(b.sends[0].reserva_status).toBe("incerta");
+    expect(b.sends[0].reserva_em).toBeNull();
+    expect(b.log.notificacoesInseridas.map((n) => n.titulo)).toEqual([ALERTA_INCERTO_TITULO]);
+    expect(String(b.log.notificacoesInseridas[0].mensagem)).toContain("Não se sabe");
+
+    // idempotente: segunda execução não repete marcação nem alerta
+    const r3 = await reconciliar(deps(b, fetchFalso(), depoisDe(200)));
+    expect(r3).toMatchObject({ reservasIncertas: 0, alertas: 0 });
+  });
+
+  test("recuperação: falha ao marcar 'incerta' é contada e repetida na execução seguinte", async () => {
+    let falhar = true;
+    const b = bancoFalso(
+      [envio("a", REF1, { entrega_status: "falhou", reserva_status: "pendente", reserva_tentativas: MAX_TENTATIVAS_RESERVA, reserva_proxima_em: iso(60_000) })],
+      { membros: membros(["a"]), falhaUpdate: (p) => p.reserva_status === "incerta" && falhar },
+    );
+    const r1 = await reconciliar(deps(b, fetchFalso()));
+    expect(r1).toMatchObject({ reservasIncertas: 0, falhasRegistro: 1 });
+    expect(b.sends[0].reserva_status).toBe("pendente");
+    falhar = false;
+    const r2 = await reconciliar(deps(b, fetchFalso()));
+    expect(r2).toMatchObject({ reservasIncertas: 1, alertas: 1 });
   });
 
   test("falha ao gravar o estado da entrega: conta falhasRegistro e não inicia a reserva", async () => {

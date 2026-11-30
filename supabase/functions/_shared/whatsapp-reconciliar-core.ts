@@ -9,7 +9,21 @@
 //    espera crescente); acabando as tentativas, vira 'falhou' e a coordenação é avisada;
 //  - cada tentativa é "reservada" no banco ANTES de enviar (trava otimista), então uma
 //    falha ao gravar o resultado nunca gera loop de reenvio;
-//  - o resultado de cada canal fica gravado (reserva_email_status / reserva_push_status).
+//  - o resultado de cada canal fica gravado (reserva_email_status / reserva_push_status);
+//  - se a última tentativa chamou os canais mas o resultado não foi gravado, a linha fica
+//    'pendente' com tentativas = máximo: a fase de recuperação a marca 'incerta' e avisa a
+//    coordenação (não se sabe se o aviso saiu).
+//
+// RISCO CONHECIDO — duplicidade (entrega "pelo menos uma vez", NÃO "exatamente uma vez"):
+//  quando o e-mail/push ACEITA a mensagem mas o banco não consegue gravar o resultado, a
+//  linha continua 'pendente' e, passada a espera, o mesmo aviso pode ser reenviado (membro
+//  recebe 2 e-mails/pushes). A trava otimista (tentativa gravada ANTES de enviar + espera
+//  crescente + máximo de 5) evita repetição imediata e loops, mas não elimina o caso. Preferimos
+//  duplicar a perder um aviso. Sem chave de idempotência nos canais, não há como garantir mais.
+//
+// Segredos: send-email e send-push só aceitam INTERNAL_EMAIL_SECRET / INTERNAL_PUSH_SECRET das
+// variáveis de ambiente. Por isso o reconciliador lê SÓ do ambiente (sem fallback para
+// _push_config): segredo ausente = 'sem_segredo', sem chamar a função e sem 401 enganoso.
 
 import {
   MAX_TENTATIVAS_RESERVA,
@@ -27,6 +41,7 @@ const MAX_RESERVAS    = 20;       // reservas processadas por execução
 const JANELA_MS       = 24 * 60 * 60 * 1000; // o notificationSrv expira pedidos em 24 h
 export const ALERTA_TITULO         = "WhatsApp não está entregando avisos";
 export const ALERTA_CRITICO_TITULO = "Avisos não chegaram por nenhum canal";
+export const ALERTA_INCERTO_TITULO  = "Não foi possível confirmar o reenvio de avisos";
 const ALERTA_JANELA_MS = 6 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -53,8 +68,8 @@ export type Deps = {
   srvKey: string;
   anonKey: string;
   agora: number;
-  /** Lê um segredo interno (env ou _push_config). */
-  getSecret: (env: string, chave: string) => Promise<string | null>;
+  /** Lê uma variável de ambiente (só ambiente: é o único lugar que send-email/send-push leem). */
+  getEnv: (nome: string) => string | null;
 };
 
 export type Resumo = {
@@ -66,6 +81,8 @@ export type Resumo = {
   reservasPendentes: number;
   /** Reservas definitivamente sem canal (esgotou tentativas ou sem destino). */
   reservasFalhas: number;
+  /** Reservas marcadas 'incerta': canais chamados na última tentativa, resultado não gravado. */
+  reservasIncertas: number;
   /** Resultados que não conseguiram ser gravados no banco. */
   falhasRegistro: number;
   alertas: number;
@@ -78,10 +95,10 @@ const COLUNAS = "id, membro_id, paroquia_id, evento_tipo, provider_ref, mensagem
 export async function reconciliar(deps: Deps): Promise<Resumo> {
   const { admin, fetchFn, supabaseUrl, srvUrl, srvKey, anonKey, agora } = deps;
   const desde = new Date(agora - JANELA_MS).toISOString();
-  const emailSecret = await deps.getSecret("INTERNAL_EMAIL_SECRET", "internal_email_secret");
-  const pushSecret  = await deps.getSecret("INTERNAL_PUSH_SECRET", "internal_push_secret");
+  const emailSecret = deps.getEnv("INTERNAL_EMAIL_SECRET");
+  const pushSecret  = deps.getEnv("INTERNAL_PUSH_SECRET");
   const resumo: Resumo = {
-    verificados: 0, finais: 0, reservas: 0, reservasPendentes: 0, reservasFalhas: 0,
+    verificados: 0, finais: 0, reservas: 0, reservasPendentes: 0, reservasFalhas: 0, reservasIncertas: 0,
     falhasRegistro: 0, alertas: 0, segredos: { email: !!emailSecret, push: !!pushSecret },
   };
 
@@ -145,8 +162,8 @@ export async function reconciliar(deps: Deps): Promise<Resumo> {
     .limit(MAX_RESERVAS);
   if (errRes) console.error("[reconciliar] consulta de reservas falhou:", errRes.message);
 
-  const porParoquia = new Map<string, { concluidas: number; falhas: number }>();
-  const conta = (p: string) => porParoquia.get(p) ?? porParoquia.set(p, { concluidas: 0, falhas: 0 }).get(p)!;
+  const porParoquia = new Map<string, { concluidas: number; falhas: number; incertas: number }>();
+  const conta = (p: string) => porParoquia.get(p) ?? porParoquia.set(p, { concluidas: 0, falhas: 0, incertas: 0 }).get(p)!;
 
   for (const e of (devidos ?? []) as Envio[]) {
     const anteriores = e.reserva_tentativas ?? 0;
@@ -237,8 +254,38 @@ export async function reconciliar(deps: Deps): Promise<Resumo> {
     else resumo.reservasPendentes++;
   }
 
+  // ── 2b. Recuperação: última tentativa sem resultado gravado ─────────────────
+  // 'pendente' com tentativas = máximo e a espera já vencida: os canais podem ter sido
+  // chamados na 5ª tentativa sem que o resultado fosse gravado. Nunca mais seria
+  // processada pela consulta acima; classifica como 'incerta' e avisa a coordenação.
+  const { data: orfas, error: errOrfa } = await admin
+    .from("whatsapp_sends")
+    .select(COLUNAS)
+    .eq("reserva_status", "pendente")
+    .gte("reserva_tentativas", MAX_TENTATIVAS_RESERVA)
+    .lte("reserva_proxima_em", new Date(agora).toISOString())
+    .order("enviado_em", { ascending: true })
+    .limit(MAX_RESERVAS);
+  if (errOrfa) console.error("[reconciliar] consulta de reservas órfãs falhou:", errOrfa.message);
+  for (const e of (orfas ?? []) as Envio[]) {
+    const { data: marcado, error: marcaErr } = await admin
+      .from("whatsapp_sends")
+      .update({
+        reserva_status: "incerta",
+        reserva_erro: "resultado da última tentativa não foi gravado: não se sabe se o aviso saiu por e-mail/push",
+      })
+      .eq("id", e.id)
+      .eq("reserva_status", "pendente")
+      .eq("reserva_tentativas", e.reserva_tentativas ?? MAX_TENTATIVAS_RESERVA)
+      .select("id");
+    if (marcaErr) { console.error("[reconciliar] não marcou reserva incerta", e.id, marcaErr.message); resumo.falhasRegistro++; continue; } // tenta de novo na próxima execução
+    if (!marcado || marcado.length === 0) continue;
+    resumo.reservasIncertas++;
+    conta(e.paroquia_id).incertas++;
+  }
+
   // ── 3. Alertas para a coordenação (resultado real; máx. 1 de cada tipo a cada 6 h) ──
-  for (const [paroquiaId, { concluidas, falhas }] of porParoquia) {
+  for (const [paroquiaId, { concluidas, falhas, incertas }] of porParoquia) {
     if (concluidas > 0) {
       if (await alertar(admin, paroquiaId, ALERTA_TITULO, agora,
         `${concluidas} aviso(s) não foram entregues pelo WhatsApp e foram reenviados por e-mail ou push. ` +
@@ -248,6 +295,11 @@ export async function reconciliar(deps: Deps): Promise<Resumo> {
       if (await alertar(admin, paroquiaId, ALERTA_CRITICO_TITULO, agora,
         `ATENÇÃO: ${falhas} aviso(s) não foram entregues pelo WhatsApp e também NÃO foi possível enviá-los por e-mail ou push ` +
         "(membro sem e-mail/push ou falha nos envios). Esses membros podem não ter sido avisados: confira e avise-os por outro meio.")) resumo.alertas++;
+    }
+    if (incertas > 0) {
+      if (await alertar(admin, paroquiaId, ALERTA_INCERTO_TITULO, agora,
+        `${incertas} aviso(s) falharam no WhatsApp e o reenvio por e-mail/push foi tentado, mas o sistema não conseguiu registrar o resultado. ` +
+        "Não se sabe se esses membros receberam o aviso (podem ter recebido, até em duplicidade): confira com eles.")) resumo.alertas++;
     }
   }
 

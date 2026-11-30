@@ -39,7 +39,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
   ALTER TABLE public.whatsapp_sends
     ADD CONSTRAINT whatsapp_sends_reserva_status_check
-    CHECK (reserva_status IS NULL OR reserva_status IN ('pendente', 'concluida', 'falhou'));
+    CHECK (reserva_status IS NULL OR reserva_status IN ('pendente', 'concluida', 'falhou', 'incerta'));
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -58,7 +58,7 @@ COMMENT ON COLUMN public.whatsapp_sends.status IS
 COMMENT ON COLUMN public.whatsapp_sends.entrega_status IS
   'Estado real no notificationSrv: na_fila, enviando, aceito_provedor (o WhatsApp aceitou a submissão; o serviço NÃO informa entrega nem leitura), falhou, expirou, incerto, parado (ficou na fila além de 10 min). NULL = ainda não verificado.';
 COMMENT ON COLUMN public.whatsapp_sends.reserva_status IS
-  'Reserva por e-mail/push: pendente (tentará de novo), concluida (pelo menos um canal aceitou o envio) ou falhou (sem canal aceito após as tentativas, ou membro sem e-mail e sem push).';
+  'Reserva por e-mail/push: pendente (tentará de novo), concluida (pelo menos um canal aceitou o envio), falhou (sem canal aceito após as tentativas, ou membro sem e-mail e sem push) ou incerta (os canais foram chamados na última tentativa, mas o resultado não foi gravado: não se sabe se o aviso saiu; a coordenação é alertada). Entrega pelo menos uma vez: se um canal aceitar e o banco não registrar, o aviso pode chegar em duplicidade.';
 COMMENT ON COLUMN public.whatsapp_sends.reserva_em IS
   'Quando a reserva foi concluída (pelo menos um canal aceitou o envio).';
 COMMENT ON COLUMN public.whatsapp_sends.reserva_canais IS

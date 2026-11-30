@@ -14,7 +14,7 @@
 // POST /functions/v1/whatsapp-reconciliar
 // Headers: Authorization: Bearer <anon_jwt> (gateway) + X-Wa-Secret: <INTERNAL_WA_SECRET>
 // Resposta: 200 { ok, verificados, finais, reservas, reservasPendentes, reservasFalhas,
-//                 falhasRegistro, alertas, segredos:{email,push} (só presença, nunca o valor) }
+//                 reservasIncertas, falhasRegistro, alertas, segredos:{email,push} (só presença, nunca o valor) }
 
 // @ts-ignore — tipos Deno injetados pelo runtime
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -52,14 +52,10 @@ Deno.serve(async (req) => {
     srvKey: Deno.env.get("NOTIFICATION_SRV_KEY") ?? "",
     anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
     agora: Date.now(),
-    getSecret: async (env, chave) => {
-      const v = Deno.env.get(env);
-      if (v && v.trim()) return v;
-      try {
-        const { data } = await admin.from("_push_config").select("val").eq("key", chave).maybeSingle();
-        const s = (data as { val?: unknown } | null)?.val;
-        return typeof s === "string" && s.trim() ? s : null;
-      } catch { return null; }
+    // Só variáveis de ambiente: send-email/send-push também só leem daí.
+    getEnv: (nome) => {
+      const v = Deno.env.get(nome);
+      return v && v.trim() ? v : null;
     },
   });
   return json({ ok: true, ...resumo });
