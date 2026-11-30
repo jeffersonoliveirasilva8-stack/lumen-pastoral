@@ -17,6 +17,7 @@
 
 // @ts-ignore — import de URL válido no runtime Deno
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { comRetry } from "../_shared/retry-http.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -777,7 +778,9 @@ async function sendViaResend(o: SendOpts): Promise<{ ok: boolean; id?: string; e
     body.attachments = [{ filename: o.icsAttachment.filename, content: o.icsAttachment.content }];
   }
   const payload = new TextEncoder().encode(JSON.stringify(body));
-  const res = await fetch("https://api.resend.com/emails", {
+  // O Resend limita a 10 requisições/s: em disparo em massa responde 429. Repete com espera
+  // (respeita Retry-After) em vez de perder o e-mail.
+  const res = await comRetry(() => fetch("https://api.resend.com/emails", {
     method:  "POST",
     headers: {
       "Authorization": `Bearer ${o.apiKey}`,
@@ -785,7 +788,7 @@ async function sendViaResend(o: SendOpts): Promise<{ ok: boolean; id?: string; e
       "Accept":        "application/json",
     },
     body: payload,
-  });
+  }));
   if (!res.ok) {
     const err = await res.text();
     return { ok: false, error: `Resend ${res.status}: ${err}` };
