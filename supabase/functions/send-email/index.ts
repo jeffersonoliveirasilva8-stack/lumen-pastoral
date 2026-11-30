@@ -707,6 +707,18 @@ function tConsultaDisponibilidade(nome: string, paroquia: string, titulo: string
   return baseLayout(paroquia, body, siteUrl);
 }
 
+function tAvisoReserva(nome: string, paroquia: string, mensagem: string, siteUrl: string): string {
+  const sn = htmlSafe(nome) || "Servidor(a)";
+  const sm = htmlSafe(mensagem).replace(/\r?\n/g, "<br>");
+  const body = `
+    <h1>Aviso importante &#128276;</h1>
+    <p>Ol&aacute;, <span class="hi">${sn}</span>!</p>
+    <p>Tentamos avisar voc&ecirc; pelo WhatsApp, mas a mensagem n&atilde;o foi entregue. Segue o aviso:</p>
+    <div style="margin:16px 0;padding:14px 16px;background:#f8f6f1;border-radius:8px;color:#111;">${sm}</div>
+    <div class="bw"><a href="${siteUrl}/portal-membro" class="btn">Abrir o portal &rarr;</a></div>`;
+  return baseLayout(paroquia, body, siteUrl);
+}
+
 // ─── Gerador de ICS (para anexo no e-mail) ────────────────────────────────────
 
 function gerarIcsContent(titulo: string, data: string, horaInicio: string, horaFim: string, ministerio: string, local: string): string {
@@ -846,8 +858,8 @@ Deno.serve(async (req) => {
       requesterId = user?.id ?? null;
     } catch { /* não-fatal — rate limit por destinatário ainda se aplica */ }
 
-    const body = await req.json() as { template: string; to?: string; nome?: string; paroquia?: string; code?: string; escalaTitulo?: string; escalaData?: string; escalaHora?: string; ministerioNome?: string; pendentes?: number; total?: number; redirectTo?: string; token?: string; from?: string; escalasItems?: Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>; acao?: string; status?: string; justificativa?: string };
-    const { template, nome = "", paroquia = "Pastoral", code = "", escalaTitulo = "", escalaData = "", escalaHora = "", ministerioNome = "", pendentes = 0, total = 0, redirectTo = "", token = "", from: bodyFrom = "", escalasItems = [] as Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>, acao = "", status: statusPresenca = "", justificativa = "" } = body;
+    const body = await req.json() as { template: string; to?: string; nome?: string; paroquia?: string; code?: string; escalaTitulo?: string; escalaData?: string; escalaHora?: string; ministerioNome?: string; pendentes?: number; total?: number; redirectTo?: string; token?: string; from?: string; escalasItems?: Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>; acao?: string; status?: string; justificativa?: string; mensagem?: string };
+    const { template, nome = "", paroquia = "Pastoral", code = "", escalaTitulo = "", escalaData = "", escalaHora = "", ministerioNome = "", pendentes = 0, total = 0, redirectTo = "", token = "", from: bodyFrom = "", escalasItems = [] as Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>, acao = "", status: statusPresenca = "", justificativa = "", mensagem = "" } = body;
     let to = body.to ?? "";
 
     if (!template) return json({ ok: false, error: "Missing field: template" }, 400);
@@ -1026,6 +1038,10 @@ Deno.serve(async (req) => {
     } else if (template === "evento_convite") {
       subject = `${paroquia} — ${escalaTitulo || "Novo evento"}`;
       html    = tEventoConvite(nome, paroquia, escalaTitulo, escalaData, escalaHora, siteUrl);
+
+    } else if (template === "aviso_reserva") {
+      subject = `${paroquia} — Aviso importante`;
+      html    = tAvisoReserva(nome, paroquia, mensagem, siteUrl);
 
     } else if (template === "consulta_disponibilidade") {
       subject = `${paroquia} — Consulta de disponibilidade: ${escalaTitulo}`;
