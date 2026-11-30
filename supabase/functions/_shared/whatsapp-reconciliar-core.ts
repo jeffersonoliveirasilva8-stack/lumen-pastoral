@@ -1,18 +1,32 @@
 // Núcleo da reconciliação de entrega do WhatsApp (injeção de dependências para
 // poder ser testado sem Deno, rede ou banco). Usado por whatsapp-reconciliar/index.ts.
 // Testes: bun test supabase/functions/_shared/whatsapp-reconciliar-core.test.ts
+//
+// Garantias da reserva (e-mail/push):
+//  - só é "concluída" quando pelo menos um canal ACEITOU o envio (e-mail: resposta ok;
+//    push: pelo menos uma inscrição recebeu);
+//  - sem canal aceito, fica pendente e tenta de novo (até MAX_TENTATIVAS_RESERVA, com
+//    espera crescente); acabando as tentativas, vira 'falhou' e a coordenação é avisada;
+//  - cada tentativa é "reservada" no banco ANTES de enviar (trava otimista), então uma
+//    falha ao gravar o resultado nunca gera loop de reenvio;
+//  - o resultado de cada canal fica gravado (reserva_email_status / reserva_push_status).
 
 import {
+  MAX_TENTATIVAS_RESERVA,
   decidirEntrega,
+  decidirReserva,
   normalizarEstadoSrv,
+  proximaTentativaEm,
   resumoPush,
   textoReserva,
+  type ResultadoCanal,
 } from "./whatsapp-reconciliacao.ts";
 
 const MAX_VERIFICAR   = 40;       // envios consultados por execução
-const MAX_RESERVAS    = 20;       // reservas enviadas por execução
+const MAX_RESERVAS    = 20;       // reservas processadas por execução
 const JANELA_MS       = 24 * 60 * 60 * 1000; // o notificationSrv expira pedidos em 24 h
-const ALERTA_TITULO   = "WhatsApp não está entregando avisos";
+export const ALERTA_TITULO         = "WhatsApp não está entregando avisos";
+export const ALERTA_CRITICO_TITULO = "Avisos não chegaram por nenhum canal";
 const ALERTA_JANELA_MS = 6 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,8 +39,8 @@ type Envio = {
   mensagem: string | null;
   enviado_em: string | null;
   entrega_status: string | null;
+  reserva_tentativas: number | null;
 };
-
 
 // deno-lint-ignore no-explicit-any
 export type Admin = any;
@@ -43,21 +57,43 @@ export type Deps = {
   getSecret: (env: string, chave: string) => Promise<string | null>;
 };
 
-export type Resumo = { verificados: number; finais: number; reservas: number; alertas: number };
+export type Resumo = {
+  verificados: number;
+  finais: number;
+  /** Reservas concluídas (pelo menos um canal aceitou). */
+  reservas: number;
+  /** Tentativas de reserva em que nenhum canal aceitou e haverá nova tentativa. */
+  reservasPendentes: number;
+  /** Reservas definitivamente sem canal (esgotou tentativas ou sem destino). */
+  reservasFalhas: number;
+  /** Resultados que não conseguiram ser gravados no banco. */
+  falhasRegistro: number;
+  alertas: number;
+  /** Só presença (nunca o valor) dos segredos usados para chamar send-email/send-push. */
+  segredos: { email: boolean; push: boolean };
+};
+
+const COLUNAS = "id, membro_id, paroquia_id, evento_tipo, provider_ref, mensagem, enviado_em, entrega_status, reserva_tentativas";
 
 export async function reconciliar(deps: Deps): Promise<Resumo> {
   const { admin, fetchFn, supabaseUrl, srvUrl, srvKey, anonKey, agora } = deps;
   const desde = new Date(agora - JANELA_MS).toISOString();
-  const resumo: Resumo = { verificados: 0, finais: 0, reservas: 0, alertas: 0 };
+  const emailSecret = await deps.getSecret("INTERNAL_EMAIL_SECRET", "internal_email_secret");
+  const pushSecret  = await deps.getSecret("INTERNAL_PUSH_SECRET", "internal_push_secret");
+  const resumo: Resumo = {
+    verificados: 0, finais: 0, reservas: 0, reservasPendentes: 0, reservasFalhas: 0,
+    falhasRegistro: 0, alertas: 0, segredos: { email: !!emailSecret, push: !!pushSecret },
+  };
+
   // ── 1. Estado real dos envios recentes ──────────────────────────────────────
   if (srvUrl && srvKey) {
     const { data: pendentes, error } = await admin
       .from("whatsapp_sends")
-      .select("id, membro_id, paroquia_id, evento_tipo, provider_ref, mensagem, enviado_em, entrega_status")
+      .select(COLUNAS)
       .eq("status", "sent")
       .not("provider_ref", "is", null)
-      .is("reserva_em", null)
-      .or("entrega_status.is.null,entrega_status.in.(queued,sending)")
+      .is("reserva_status", null)
+      .or("entrega_status.is.null,entrega_status.in.(na_fila,enviando)")
       .gte("enviado_em", desde)
       .order("enviado_em", { ascending: true })
       .limit(MAX_VERIFICAR);
@@ -68,7 +104,7 @@ export async function reconciliar(deps: Deps): Promise<Resumo> {
       const ref = e.provider_ref ?? "";
       if (!UUID_RE.test(ref)) {
         // Envio simulado/sem código real: nada a consultar.
-        await admin.from("whatsapp_sends").update({ entrega_status: "sent", entrega_verificada_em: new Date().toISOString() }).eq("id", e.id);
+        await admin.from("whatsapp_sends").update({ entrega_status: "aceito_provedor", entrega_verificada_em: new Date().toISOString() }).eq("id", e.id);
         resumo.finais++;
         continue;
       }
@@ -87,89 +123,145 @@ export async function reconciliar(deps: Deps): Promise<Resumo> {
       if (!estado) continue; // serviço indisponível/resposta estranha: tenta de novo na próxima execução
 
       const d = decidirEntrega(estado, e.enviado_em ? Date.parse(e.enviado_em) : agora, agora);
-      const { error: upErr } = await admin
-        .from("whatsapp_sends")
-        .update({ entrega_status: d.entrega, entrega_verificada_em: new Date().toISOString() })
-        .eq("id", e.id);
-      if (upErr) console.error("[reconciliar] update entrega falhou:", upErr.message);
+      const patch: Record<string, unknown> = { entrega_status: d.entrega, entrega_verificada_em: new Date().toISOString() };
+      if (d.precisaReserva) patch.reserva_status = "pendente";
+      const { error: upErr } = await admin.from("whatsapp_sends").update(patch).eq("id", e.id);
+      if (upErr) { console.error("[reconciliar] update entrega falhou:", upErr.message); resumo.falhasRegistro++; continue; }
       if (d.final) resumo.finais++;
     }
   } else {
     console.error("[reconciliar] NOTIFICATION_SRV_URL/KEY ausentes: só a reserva será processada.");
   }
 
-  // ── 2. Reserva por e-mail/push dos envios que não foram entregues ───────────
-  const { data: semEntrega, error: errRes } = await admin
+  // ── 2. Reserva por e-mail/push ──────────────────────────────────────────────
+  const { data: devidos, error: errRes } = await admin
     .from("whatsapp_sends")
-    .select("id, membro_id, paroquia_id, evento_tipo, provider_ref, mensagem, enviado_em, entrega_status")
-    .in("entrega_status", ["failed", "expired", "unknown", "parado"])
-    .is("reserva_em", null)
+    .select(COLUNAS)
+    .eq("reserva_status", "pendente")
+    .lt("reserva_tentativas", MAX_TENTATIVAS_RESERVA)
+    .or(`reserva_proxima_em.is.null,reserva_proxima_em.lte.${new Date(agora).toISOString()}`)
     .gte("enviado_em", desde)
     .order("enviado_em", { ascending: true })
     .limit(MAX_RESERVAS);
   if (errRes) console.error("[reconciliar] consulta de reservas falhou:", errRes.message);
 
-  const paroquiasAfetadas = new Map<string, number>();
-  if ((semEntrega ?? []).length > 0) {
-    const emailSecret = await deps.getSecret("INTERNAL_EMAIL_SECRET", "internal_email_secret");
-    const pushSecret  = await deps.getSecret("INTERNAL_PUSH_SECRET", "internal_push_secret");
+  const porParoquia = new Map<string, { concluidas: number; falhas: number }>();
+  const conta = (p: string) => porParoquia.get(p) ?? porParoquia.set(p, { concluidas: 0, falhas: 0 }).get(p)!;
 
-    for (const e of semEntrega as Envio[]) {
-      const { data: m } = await admin.from("membros").select("nome, email, auth_user_id, paroquias(nome)").eq("id", e.membro_id).maybeSingle();
-      const canais: string[] = [];
-      const texto = textoReserva(e.mensagem);
-      const paroquiaNome = ((m?.paroquias as { nome?: string } | null)?.nome ?? "Pastoral") as string;
+  for (const e of (devidos ?? []) as Envio[]) {
+    const anteriores = e.reserva_tentativas ?? 0;
+    const tentativa = anteriores + 1;
 
-      if (m?.email && emailSecret) {
-        try {
-          const r = await fetchFn(`${supabaseUrl}/functions/v1/send-email`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${anonKey}`, apikey: anonKey, "x-email-secret": emailSecret },
-            body: JSON.stringify({ template: "aviso_reserva", to: m.email, nome: m.nome ?? "", paroquia: paroquiaNome, mensagem: texto }),
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (r.ok) canais.push("email"); else console.warn("[reconciliar] send-email HTTP", r.status);
-        } catch (err) { console.warn("[reconciliar] send-email falhou:", String(err)); }
-      }
-      if (m?.auth_user_id && pushSecret) {
-        try {
-          const r = await fetchFn(`${supabaseUrl}/functions/v1/send-push`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${anonKey}`, apikey: anonKey, "x-push-secret": pushSecret },
-            body: JSON.stringify({ user_ids: [m.auth_user_id], title: "Aviso do Lumen", body: resumoPush(e.mensagem), url: "/portal-membro" }),
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (r.ok) canais.push("push"); else console.warn("[reconciliar] send-push HTTP", r.status);
-        } catch (err) { console.warn("[reconciliar] send-push falhou:", String(err)); }
-      }
+    // Trava otimista: registra a tentativa (e a próxima janela) ANTES de enviar.
+    // Se não conseguir registrar, não envia — evita duplicar e-mail/push em loop.
+    const { data: travado, error: travaErr } = await admin
+      .from("whatsapp_sends")
+      .update({ reserva_tentativas: tentativa, reserva_proxima_em: new Date(proximaTentativaEm(tentativa, agora)).toISOString() })
+      .eq("id", e.id)
+      .eq("reserva_status", "pendente")
+      .eq("reserva_tentativas", anteriores)
+      .select("id");
+    if (travaErr || !travado || travado.length === 0) {
+      if (travaErr) { console.error("[reconciliar] não registrou a tentativa", e.id, travaErr.message); resumo.falhasRegistro++; }
+      continue;
+    }
 
-      // Marca como tratado mesmo sem canal disponível (membro sem e-mail nem push)
-      // para não repetir a tentativa a cada 2 minutos.
-      await admin.from("whatsapp_sends")
-        .update({ reserva_em: new Date().toISOString(), reserva_canais: canais.join(",") || "nenhum" })
-        .eq("id", e.id);
-      resumo.reservas++;
-      paroquiasAfetadas.set(e.paroquia_id, (paroquiasAfetadas.get(e.paroquia_id) ?? 0) + 1);
+    const { data: m } = await admin.from("membros").select("nome, email, auth_user_id, paroquias(nome)").eq("id", e.membro_id).maybeSingle();
+    const paroquiaNome = ((m?.paroquias as { nome?: string } | null)?.nome ?? "Pastoral") as string;
+    const erros: string[] = [];
+
+    // E-mail
+    let email: ResultadoCanal;
+    if (!m?.email) email = "sem_destino";
+    else if (!emailSecret) email = "sem_segredo";
+    else {
+      try {
+        const r = await fetchFn(`${supabaseUrl}/functions/v1/send-email`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${anonKey}`, apikey: anonKey, "x-email-secret": emailSecret },
+          body: JSON.stringify({ template: "aviso_reserva", to: m.email, nome: m.nome ?? "", paroquia: paroquiaNome, mensagem: textoReserva(e.mensagem) }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        const corpo = await r.json().catch(() => ({})) as { ok?: boolean };
+        email = r.ok && corpo.ok === true ? "enviado" : "falhou";
+        if (email === "falhou") erros.push(`email: HTTP ${r.status}`);
+      } catch (err) { email = "falhou"; erros.push(`email: ${String(err).slice(0, 80)}`); }
+    }
+
+    // Push: send-push responde 200 mesmo sem inscrição; só vale se alguém recebeu.
+    let push: ResultadoCanal;
+    if (!m?.auth_user_id) push = "sem_destino";
+    else if (!pushSecret) push = "sem_segredo";
+    else {
+      try {
+        const r = await fetchFn(`${supabaseUrl}/functions/v1/send-push`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${anonKey}`, apikey: anonKey, "x-push-secret": pushSecret },
+          body: JSON.stringify({ user_ids: [m.auth_user_id], title: "Aviso do Lumen", body: resumoPush(e.mensagem), url: "/portal-membro" }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        const corpo = await r.json().catch(() => ({})) as { sent?: number; failed?: number };
+        if (!r.ok) { push = "falhou"; erros.push(`push: HTTP ${r.status}`); }
+        else if ((corpo.sent ?? 0) > 0) push = "enviado";
+        else if ((corpo.failed ?? 0) > 0) { push = "falhou"; erros.push("push: nenhuma inscrição aceitou"); }
+        else push = "sem_destino"; // membro sem inscrição de push
+      } catch (err) { push = "falhou"; erros.push(`push: ${String(err).slice(0, 80)}`); }
+    }
+    if (email === "sem_segredo") erros.push("email: segredo interno ausente");
+    if (push === "sem_segredo") erros.push("push: segredo interno ausente");
+
+    const decisao = decidirReserva(email, push, tentativa);
+    const patch: Record<string, unknown> = {
+      reserva_status: decisao.status,
+      reserva_email_status: email,
+      reserva_push_status: push,
+      reserva_erro: erros.length ? erros.join("; ").slice(0, 300) : null,
+    };
+    if (decisao.status === "concluida") {
+      patch.reserva_em = new Date().toISOString();
+      patch.reserva_canais = decisao.canaisAceitos.join(",");
+    }
+    // Grava o resultado (uma nova tentativa se falhar). Se mesmo assim não gravar, a
+    // linha continua 'pendente' com reserva_proxima_em no futuro (trava acima): o
+    // próximo envio só acontece depois da espera e respeita o máximo de tentativas.
+    let gravou = false;
+    for (let i = 0; i < 2 && !gravou; i++) {
+      const { error: resErr } = await admin.from("whatsapp_sends").update(patch).eq("id", e.id);
+      if (resErr) console.error("[reconciliar] não gravou o resultado da reserva", e.id, resErr.message);
+      else gravou = true;
+    }
+    if (!gravou) { resumo.falhasRegistro++; continue; }
+
+    if (decisao.status === "concluida") { resumo.reservas++; conta(e.paroquia_id).concluidas++; }
+    else if (decisao.status === "falhou") { resumo.reservasFalhas++; conta(e.paroquia_id).falhas++; }
+    else resumo.reservasPendentes++;
+  }
+
+  // ── 3. Alertas para a coordenação (resultado real; máx. 1 de cada tipo a cada 6 h) ──
+  for (const [paroquiaId, { concluidas, falhas }] of porParoquia) {
+    if (concluidas > 0) {
+      if (await alertar(admin, paroquiaId, ALERTA_TITULO, agora,
+        `${concluidas} aviso(s) não foram entregues pelo WhatsApp e foram reenviados por e-mail ou push. ` +
+        "Provável queda da conexão do WhatsApp no serviço de envio: peça ao responsável para reconectar.")) resumo.alertas++;
+    }
+    if (falhas > 0) {
+      if (await alertar(admin, paroquiaId, ALERTA_CRITICO_TITULO, agora,
+        `ATENÇÃO: ${falhas} aviso(s) não foram entregues pelo WhatsApp e também NÃO foi possível enviá-los por e-mail ou push ` +
+        "(membro sem e-mail/push ou falha nos envios). Esses membros podem não ter sido avisados: confira e avise-os por outro meio.")) resumo.alertas++;
     }
   }
 
-  // ── 3. Alerta para a coordenação (no máximo 1 a cada 6 h por paróquia) ──────
-  for (const [paroquiaId, qtd] of paroquiasAfetadas) {
-    const { count } = await admin.from("notificacoes").select("id", { count: "exact", head: true })
-      .eq("paroquia_id", paroquiaId).eq("titulo", ALERTA_TITULO)
-      .gte("created_at", new Date(agora - ALERTA_JANELA_MS).toISOString());
-    if ((count ?? 0) > 0) continue;
-    const { error: nErr } = await admin.from("notificacoes").insert({
-      paroquia_id: paroquiaId,
-      titulo: ALERTA_TITULO,
-      mensagem: `${qtd} aviso(s) não foram entregues pelo WhatsApp e foram reenviados por e-mail/push. ` +
-        "Provável queda da conexão do WhatsApp no serviço de envio: peça ao responsável para reconectar.",
-      tipo: "alerta",
-      apenas_coordenacao: true,
-    });
-    if (nErr) console.error("[reconciliar] alerta não gravado:", nErr.message); else resumo.alertas++;
-  }
-
-
   return resumo;
+}
+
+async function alertar(admin: Admin, paroquiaId: string, titulo: string, agora: number, mensagem: string): Promise<boolean> {
+  const { count } = await admin.from("notificacoes").select("id", { count: "exact", head: true })
+    .eq("paroquia_id", paroquiaId).eq("titulo", titulo)
+    .gte("created_at", new Date(agora - ALERTA_JANELA_MS).toISOString());
+  if ((count ?? 0) > 0) return false;
+  const { error } = await admin.from("notificacoes").insert({
+    paroquia_id: paroquiaId, titulo, mensagem, tipo: "alerta", apenas_coordenacao: true,
+  });
+  if (error) { console.error("[reconciliar] alerta não gravado:", error.message); return false; }
+  return true;
 }

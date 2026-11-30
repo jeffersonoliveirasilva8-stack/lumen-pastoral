@@ -6,8 +6,53 @@
 // (queued/sending/sent/failed/expired/unknown) só aparece em
 // GET /notifications/{id}. "sent" lá significa "o provedor aceitou", não "lida".
 
+/** Estados devolvidos pelo notificationSrv. */
 export type EstadoSrv = "queued" | "sending" | "sent" | "failed" | "expired" | "unknown";
-export type EntregaStatus = EstadoSrv | "parado";
+
+/**
+ * Valores gravados em whatsapp_sends.entrega_status (nomes em português para não
+ * confundir com whatsapp_sends.status = 'sent'):
+ *   na_fila / enviando   — o serviço ainda não terminou;
+ *   aceito_provedor      — o WhatsApp aceitou a submissão. NÃO é confirmação de que a
+ *                          mensagem chegou ao celular nem de que foi lida (o serviço
+ *                          não informa isso);
+ *   falhou / expirou     — falha confirmada pelo serviço;
+ *   incerto              — o serviço não sabe dizer se saiu;
+ *   parado               — ficou na fila além do limite.
+ */
+export type EntregaStatus =
+  | "na_fila" | "enviando" | "aceito_provedor" | "falhou" | "expirou" | "incerto" | "parado";
+
+/** Máximo de tentativas da reserva (e-mail/push) por envio. */
+export const MAX_TENTATIVAS_RESERVA = 5;
+/** Espera (minutos) antes de cada nova tentativa: depois da 1ª falha 2 min, da 2ª 5 min… */
+export const BACKOFF_RESERVA_MIN = [2, 5, 15, 30, 60];
+
+export function proximaTentativaEm(tentativa: number, agoraMs: number): number {
+  const i = Math.min(Math.max(tentativa, 1), BACKOFF_RESERVA_MIN.length) - 1;
+  return agoraMs + BACKOFF_RESERVA_MIN[i] * 60_000;
+}
+
+export type ResultadoCanal = "enviado" | "falhou" | "sem_destino" | "sem_segredo";
+
+export type DecisaoReserva = {
+  /** 'concluida' = pelo menos um canal aceitou; 'falhou' = não vai mais tentar; 'pendente' = tentará de novo. */
+  status: "concluida" | "falhou" | "pendente";
+  canaisAceitos: string[];
+};
+
+/**
+ * A reserva só é "concluída" quando pelo menos um canal ACEITOU o envio. Sem nenhum
+ * canal aceito, fica pendente (com novas tentativas) até acabar o número de tentativas,
+ * ou falha de imediato quando o membro não tem nenhum destino (sem e-mail e sem push).
+ */
+export function decidirReserva(email: ResultadoCanal, push: ResultadoCanal, tentativa: number): DecisaoReserva {
+  const canaisAceitos = [email === "enviado" ? "email" : "", push === "enviado" ? "push" : ""].filter(Boolean);
+  if (canaisAceitos.length > 0) return { status: "concluida", canaisAceitos };
+  if (email === "sem_destino" && push === "sem_destino") return { status: "falhou", canaisAceitos };
+  if (tentativa >= MAX_TENTATIVAS_RESERVA) return { status: "falhou", canaisAceitos };
+  return { status: "pendente", canaisAceitos };
+}
 
 /** Tempo máximo que um pedido pode ficar queued/sending antes de ser tratado como parado. */
 export const LIMITE_PARADO_MS = 10 * 60 * 1000;
@@ -32,21 +77,23 @@ export function decidirEntrega(estado: EstadoSrv, enviadoEmMs: number, agoraMs: 
   const idade = agoraMs - enviadoEmMs;
   switch (estado) {
     case "sent":
-      return { entrega: "sent", final: true, precisaReserva: false };
+      // Aceito pelo provedor: o serviço não confirma chegada nem leitura.
+      return { entrega: "aceito_provedor", final: true, precisaReserva: false };
     case "failed":
+      return { entrega: "falhou", final: true, precisaReserva: true };
     case "expired":
-      return { entrega: estado, final: true, precisaReserva: true };
+      return { entrega: "expirou", final: true, precisaReserva: true };
     case "unknown":
       // O provedor pode ter aceitado: dá um tempo antes de usar a reserva.
       return idade >= LIMITE_PARADO_MS
-        ? { entrega: "unknown", final: true, precisaReserva: true }
-        : { entrega: "sending", final: false, precisaReserva: false };
+        ? { entrega: "incerto", final: true, precisaReserva: true }
+        : { entrega: "enviando", final: false, precisaReserva: false };
     case "queued":
     case "sending":
     default:
       return idade >= LIMITE_PARADO_MS
         ? { entrega: "parado", final: true, precisaReserva: true }
-        : { entrega: estado, final: false, precisaReserva: false };
+        : { entrega: estado === "queued" ? "na_fila" : "enviando", final: false, precisaReserva: false };
   }
 }
 

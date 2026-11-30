@@ -13,7 +13,8 @@
 //
 // POST /functions/v1/whatsapp-reconciliar
 // Headers: Authorization: Bearer <anon_jwt> (gateway) + X-Wa-Secret: <INTERNAL_WA_SECRET>
-// Resposta: 200 { ok, verificados, finais, reservas, alertas }
+// Resposta: 200 { ok, verificados, finais, reservas, reservasPendentes, reservasFalhas,
+//                 falhasRegistro, alertas, segredos:{email,push} (só presença, nunca o valor) }
 
 // @ts-ignore — tipos Deno injetados pelo runtime
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
