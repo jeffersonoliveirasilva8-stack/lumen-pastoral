@@ -12,7 +12,9 @@
 --   * remetente sem ficha é registrado por remetente_user_id + remetente_nome
 --     (remetente_id passa a aceitar NULL); limite de 3 disparos/hora vale por remetente;
 --   * políticas de leitura do histórico para esses papéis;
---   * search_path fixo na função.
+--   * search_path fixo na função;
+--   * corrige erro latente da versão 176: filtrava membro_ministerios.ativo, coluna que
+--     não existe ("column mm.ativo does not exist" em QUALQUER envio).
 -- Nada muda para destinatários, consentimento (opt-in) nem para o envio em si.
 -- Idempotente.
 
@@ -161,7 +163,6 @@ BEGIN
         SELECT 1 FROM membro_ministerios mm
         WHERE  mm.membro_id     = m.id
           AND  mm.ministerio_id = p_destinatario_ministerio_id
-          AND  mm.ativo         = true
       )
       WHEN p_destinatario_escala_id IS NOT NULL     THEN EXISTS (
         SELECT 1 FROM escala_membros em2
@@ -208,7 +209,6 @@ BEGIN
           SELECT 1 FROM membro_ministerios mm
           WHERE  mm.membro_id     = m.id
             AND  mm.ministerio_id = p_destinatario_ministerio_id
-            AND  mm.ativo         = true
         )
         WHEN p_destinatario_escala_id IS NOT NULL     THEN EXISTS (
           SELECT 1 FROM escala_membros em2
