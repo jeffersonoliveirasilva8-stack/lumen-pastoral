@@ -1,43 +1,35 @@
-import { useEffect, useRef, useState } from "react";
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
+import { useEffect, useState } from "react";
+import {
+  limparPromptInstalacao,
+  obterPromptInstalacao,
+  observarPromptInstalacao,
+} from "@/lib/pwa-instalacao";
 
 export function usePWAInstall() {
-  const deferredPrompt = useRef<BeforeInstallPromptEvent | null>(null);
-  const [canInstall, setCanInstall] = useState(false);
+  const [canInstall, setCanInstall] = useState(() => !!obterPromptInstalacao());
 
   useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault();
-      deferredPrompt.current = e as BeforeInstallPromptEvent;
-      setCanInstall(true);
+    const sync = () => {
+      const instalado = window.matchMedia("(display-mode: standalone)").matches;
+      setCanInstall(!instalado && !!obterPromptInstalacao());
     };
-    window.addEventListener("beforeinstallprompt", handler);
-    return () => window.removeEventListener("beforeinstallprompt", handler);
-  }, []);
-
-  // Oculta o banner se o app já está instalado (standalone)
-  useEffect(() => {
-    if (window.matchMedia("(display-mode: standalone)").matches) {
-      setCanInstall(false);
-    }
+    sync();
+    return observarPromptInstalacao(sync);
   }, []);
 
   const install = async () => {
-    if (!deferredPrompt.current) return;
-    await deferredPrompt.current.prompt();
-    const { outcome } = await deferredPrompt.current.userChoice;
+    const prompt = obterPromptInstalacao();
+    if (!prompt) return;
+    await prompt.prompt();
+    const { outcome } = await prompt.userChoice;
     if (outcome === "accepted") {
-      deferredPrompt.current = null;
+      limparPromptInstalacao();
       setCanInstall(false);
     }
   };
 
   const dismiss = () => {
-    deferredPrompt.current = null;
+    limparPromptInstalacao();
     setCanInstall(false);
   };
 
