@@ -7,6 +7,25 @@ import { sentryVitePlugin } from "@sentry/vite-plugin";
 
 const isVercel = process.env.VERCEL === "1" || process.env.DEPLOY_TARGET === "vercel";
 
+// Identificador desta versão do app. O build grava o mesmo valor em
+// /version.json; o app compara os dois para avisar o membro que há versão nova.
+const APP_VERSION =
+  process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ||
+  `build-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}`;
+
+// Grava dist/version.json no build (lido por useAppVersion, sempre sem cache).
+const versionJsonPlugin = {
+  name: "lumen-version-json",
+  apply: "build" as const,
+  generateBundle(this: { emitFile: (f: { type: "asset"; fileName: string; source: string }) => void }) {
+    this.emitFile({
+      type: "asset",
+      fileName: "version.json",
+      source: JSON.stringify({ version: APP_VERSION, gerado_em: new Date().toISOString() }),
+    });
+  },
+};
+
 const config: UserConfigFnPromise = async ({ command }) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const plugins: any[] = [
@@ -24,6 +43,7 @@ const config: UserConfigFnPromise = async ({ command }) => {
   }
 
   plugins.push(react());
+  plugins.push(versionJsonPlugin);
 
   // Sentry source maps em produção (requer SENTRY_AUTH_TOKEN + VITE_SENTRY_DSN)
   if (command === "build" && process.env.SENTRY_AUTH_TOKEN && process.env.VITE_SENTRY_DSN) {
@@ -53,6 +73,7 @@ const config: UserConfigFnPromise = async ({ command }) => {
     // Injeta constante de build: true = Vercel SPA, false = Cloudflare SSR
     define: {
       __IS_SPA__: JSON.stringify(isVercel),
+      __APP_VERSION__: JSON.stringify(command === "build" ? APP_VERSION : "dev"),
     },
     resolve: {
       alias: { "@": `${process.cwd()}/src` },

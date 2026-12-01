@@ -53,6 +53,16 @@ declare module "@tanstack/react-router" {
   }
 }
 
+// Guarda o convite de instalação do navegador (Android/Chrome) assim que ele
+// chega — pode chegar antes de a tela que mostra o botão "Instalar" montar.
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    (window as unknown as { __lumenInstallPrompt?: Event }).__lumenInstallPrompt = e;
+    window.dispatchEvent(new Event("lumen-install-disponivel"));
+  });
+}
+
 // Registro do Service Worker (apenas em produção, apenas no cliente)
 if (typeof window !== "undefined" && "serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
