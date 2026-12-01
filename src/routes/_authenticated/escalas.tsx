@@ -132,6 +132,8 @@ type Membro = {
   prioridade_escala: string;
   taxa_presenca?: number;
   formacao_participacoes?: number;
+  /** Suspenso pela regra de presença (FASE 6C): aparece na lista manual como "Indisponível", e o motor só o usa em último recurso. */
+  suspenso?: boolean;
 };
 
 type Escala = {
@@ -591,9 +593,15 @@ function EscalasPage() {
   });
 
   // Membros filtrados pela FASE 6C: suspensos são removidos antes de alocarMembros
-  const { elegiveis: membrosElegiveis } = useMemo(
+  const { elegiveis: membrosElegiveisBase, suspensos: membrosSuspensosBase } = useMemo(
     () => filtrarElegiveis(membrosEnriquecidos, decisoesElegibilidade),
     [membrosEnriquecidos, decisoesElegibilidade],
+  );
+  // Suspensos continuam na lista (marcados): o assistente/detalhe os usam só em último recurso
+  // e a inclusão manual os mostra como "Indisponíveis", para a coordenação poder escalá-los.
+  const membrosElegiveis = useMemo<Membro[]>(
+    () => [...membrosElegiveisBase, ...membrosSuspensosBase.map((m) => ({ ...m, suspenso: true }))],
+    [membrosElegiveisBase, membrosSuspensosBase],
   );
 
   const { data: comunidades = [] } = useQuery<{ id: string; nome: string }[]>({
@@ -5317,6 +5325,9 @@ function EscalaDetail({
     membros.forEach((m) => {
       if (!desteMinisterio.has(m.id)) return; // sem vínculo
       if (atribuidos.has(m.id)) return;        // já atribuído nesta escala
+
+      // Suspenso pela regra de presença: aparece em "Indisponíveis" (selecionável pela coordenação)
+      if (m.suspenso) { indisponiveis.push({ ...m, motivo: "Suspenso por ausências" }); return; }
 
       // Restrição de função (nao_pode)
       const naoPode = funcaoRestricoes.some((r) => r.membro_id === m.id && r.ministerio_id === ministerioId && r.tipo === "nao_pode");
