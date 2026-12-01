@@ -845,12 +845,16 @@ function EscalasPage() {
           const { data: decisoesFrescasSave } = profile?.paroquia_id
             ? await (supabase as any).rpc("coord_get_elegibilidade_presenca", { p_paroquia_id: profile.paroquia_id })
             : { data: [] };
-          const { elegiveis: membrosElegiveisFrecos } = filtrarElegiveis(
+          const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensosFrescos } = filtrarElegiveis(
             membrosEnriquecidos,
             (decisoesFrescasSave ?? []) as DecisaoPresenca[],
           );
 
-          const membrosComAtuacoes = membrosElegiveisFrecos.map((m) => ({ ...m, atuacao_ids: membroAtuacoes[m.id] ?? [] }));
+          // Suspensos entram marcados: o motor só os usa em último recurso (vaga ficaria vazia).
+          const membrosComAtuacoes = [
+            ...membrosElegiveisFrecos,
+            ...membrosSuspensosFrescos.map((m) => ({ ...m, suspenso: true })),
+          ].map((m) => ({ ...m, atuacao_ids: membroAtuacoes[m.id] ?? [] }));
 
           const saveDia  = new Date(payload.data + "T12:00:00").getDay();
           const saveHora = (payload.hora_inicio ?? "").slice(0, 5);
@@ -1691,12 +1695,16 @@ function EscalasPage() {
       const { data: decisoesFrescas } = profile?.paroquia_id
         ? await (supabase as any).rpc("coord_get_elegibilidade_presenca", { p_paroquia_id: profile.paroquia_id })
         : { data: [] };
-      const { elegiveis: membrosElegiveisFrecos, idsSuspensos: idsSuspensosFrecos } = filtrarElegiveis(
+      const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensosFrescos, idsSuspensos: idsSuspensosFrecos } = filtrarElegiveis(
         membrosEnriquecidos,
         (decisoesFrescas ?? []) as DecisaoPresenca[],
       );
 
-      const membrosComAtuacoes = membrosElegiveisFrecos.map((m) => ({
+      // Suspensos entram marcados: o motor só os usa em último recurso (vaga ficaria vazia).
+      const membrosComAtuacoes = [
+        ...membrosElegiveisFrecos,
+        ...membrosSuspensosFrescos.map((m) => ({ ...m, suspenso: true })),
+      ].map((m) => ({
         ...m,
         atuacao_ids: membroAtuacoes[m.id] ?? [],
       }));
