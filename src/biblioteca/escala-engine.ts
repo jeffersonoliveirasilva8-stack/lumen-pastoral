@@ -23,6 +23,8 @@ export type MembroEngine = {
   taxa_presenca?: number;
   /** Número de formações/compromissos pastorais com presença confirmada nos últimos 6 meses. */
   formacao_participacoes?: number;
+  /** Suspenso pela regra de presença (FASE 6C): só é escalado em último recurso, se a vaga ficaria vazia. */
+  suspenso?: boolean;
 };
 
 export type IndisponibilidadeEngine = {
@@ -746,6 +748,7 @@ export function alocarMembros(
     const pool3: MembroEngine[] = [];
     const pool4: MembroEngine[] = []; // multi-função (duplicidade)
     const pool5: MembroEngine[] = []; // intervalo mínimo violado (alerta ao coordenador)
+    const pool6: MembroEngine[] = []; // suspensos (FASE 6C): último recurso, só se a vaga ficaria vazia
 
     // Última solenidade da pastoral (qualquer função) — base para rodízio entre solenidades.
     // Usa tipo_evento='solene' para distinguir de escalas comuns.
@@ -786,6 +789,11 @@ export function alocarMembros(
       const restritoPorDia = m.restricoes_dia_semana?.includes(getDiaSemana(contexto.data));
       // Indisponibilidade de data específica registrada manualmente — controlada pelo toggle ignorarIndisponibilidades.
       if (!ignorarIndisponibilidades && estaIndisponivel(m.id, contexto.data, indisponibilidades)) { excluidos.indisponibilidade++; continue; }
+      // Suspenso pela regra de presença: nunca entra nos pools normais; só em último recurso (pool 6).
+      if (m.suspenso) {
+        if (!ja_alocados.has(m.id)) pool6.push(m);
+        continue;
+      }
       if (config?.impedir_repeticao_seguida) {
         if (historicoRecente.some((h) => h.membro_id === m.id && h.data === ontemStr)) {
           excluidos.indisponibilidade++;
@@ -915,6 +923,7 @@ export function alocarMembros(
     const scored3  = scorePool(pool3, true);
     const scored4  = scorePool(pool4, true);
     const scored5  = scorePool(pool5, true); // intervalo mínimo violado
+    const scored6  = scorePool(pool6, true); // suspensos (último recurso)
 
     // Contadores por função (para alerta de proporção e atualização do global)
     const totalVagasFuncao = vagas;
@@ -923,7 +932,7 @@ export function alocarMembros(
 
     // Seleção progressiva: ordena por gênero com contadores GLOBAIS (inclui funções já
     // processadas) para evitar que funções de 1 vaga sempre priorizem o mesmo gênero.
-    for (const [poolIdx, scored] of [[0, scored1], [1, scored1b], [2, scored2], [3, scored3], [4, scored4], [5, scored5]] as const) {
+    for (const [poolIdx, scored] of [[0, scored1], [1, scored1b], [2, scored2], [3, scored3], [4, scored4], [5, scored5], [6, scored6]] as const) {
       if (vagas <= 0) break;
       const ordenados = ordenarPorGenero(
         scored as ReturnType<typeof scorePool>,
@@ -946,6 +955,12 @@ export function alocarMembros(
           if (poolIdx === 1 && modoSolenePrincipal) {
             alertas.push(
               `ℹ "${funcao.ministerio_nome}": ${c.membro.nome} escalado mesmo tendo servido na última solenidade (rodízio esgotado).`,
+            );
+          }
+          // Pool 6: suspenso pela regra de presença, escalado só para não deixar a vaga vazia
+          if (poolIdx === 6) {
+            alertas.push(
+              `⚠ "${funcao.ministerio_nome}": ${c.membro.nome} está suspenso pela regra de presença, mas foi escalado para não deixar a vaga vazia. Confirme com a coordenação.`,
             );
           }
           // Pool 5: emite alerta individualizado por membro alocado com intervalo violado
