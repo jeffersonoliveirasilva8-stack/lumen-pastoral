@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   Outlet,
@@ -21,7 +21,37 @@ import { AuthProvider } from "@/hooks/use-auth";
 // true = Vercel SPA, false = Cloudflare SSR
 declare const __IS_SPA__: boolean;
 
+// Caminho em que esta cópia do app foi carregada. Se um 404 acontece em outro
+// caminho, foi numa navegação interna — e o app aberto pode ser uma versão
+// antiga (PWA/aba aberta há dias, antes de a rota existir). Nesse caso
+// recarregamos uma vez para buscar a versão nova antes de mostrar o 404.
+const BOOT_PATH = typeof window !== "undefined" ? window.location.pathname : "";
+const RELOAD_404_KEY = "lumen-404-reload";
+
+function deveRecarregarNo404(): boolean {
+  if (typeof window === "undefined") return false;
+  const path = window.location.pathname;
+  if (path === BOOT_PATH) return false; // carregado agora do servidor: 404 real
+  try {
+    const ultimo = JSON.parse(sessionStorage.getItem(RELOAD_404_KEY) ?? "null") as { path: string; at: number } | null;
+    if (ultimo && ultimo.path === path && Date.now() - ultimo.at < 60_000) return false; // evita laço
+    sessionStorage.setItem(RELOAD_404_KEY, JSON.stringify({ path, at: Date.now() }));
+  } catch { /* sessionStorage indisponível: recarrega mesmo assim */ }
+  return true;
+}
+
 function NotFoundComponent() {
+  const recarregando = useMemo(() => deveRecarregarNo404(), []);
+  useEffect(() => {
+    if (recarregando) window.location.reload();
+  }, [recarregando]);
+  if (recarregando) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <p className="text-sm text-muted-foreground">Atualizando o aplicativo…</p>
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
