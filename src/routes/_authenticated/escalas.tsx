@@ -132,6 +132,8 @@ type Membro = {
   prioridade_escala: string;
   taxa_presenca?: number;
   formacao_participacoes?: number;
+  /** FASE 6C: suspenso por ausências — reserva final do motor, mas pode ser escalado à mão. */
+  suspenso?: boolean;
 };
 
 type Escala = {
@@ -590,11 +592,13 @@ function EscalasPage() {
     },
   });
 
-  // Membros filtrados pela FASE 6C: suspensos são removidos antes de alocarMembros
-  const { elegiveis: membrosElegiveis } = useMemo(
-    () => filtrarElegiveis(membrosEnriquecidos, decisoesElegibilidade),
-    [membrosEnriquecidos, decisoesElegibilidade],
-  );
+  // FASE 6C: suspensos não somem da tela — vão marcados (`suspenso: true`).
+  // O motor só os usa em último recurso; na escala manual aparecem para o
+  // coordenador poder escalá-los.
+  const membrosComSuspensos = useMemo(() => {
+    const { elegiveis, suspensos } = filtrarElegiveis(membrosEnriquecidos, decisoesElegibilidade);
+    return [...elegiveis, ...suspensos.map((m) => ({ ...m, suspenso: true }))];
+  }, [membrosEnriquecidos, decisoesElegibilidade]);
 
   const { data: comunidades = [] } = useQuery<{ id: string; nome: string }[]>({
     queryKey: ["comunidades", profile?.paroquia_id],
@@ -2481,7 +2485,7 @@ function EscalasPage() {
           onClose={() => setAssistenteOpen(false)}
           paroquiaId={profile.paroquia_id!}
           profileId={profile.id}
-          membros={membrosElegiveis}
+          membros={membrosComSuspensos}
           ministerios={ministerios}
           missasPadrao={missasPadrao}
           membroMinisterios={membroMinisterios}
@@ -2570,7 +2574,7 @@ function EscalasPage() {
             <EscalaDetail
               escala={detailEscala}
               ministerios={ministerios}
-              membros={membrosElegiveis}
+              membros={membrosComSuspensos}
               funcoes={funcoes}
               atribuicoes={atribuicoesComPending}
               removidos={removidos}
@@ -5364,11 +5368,14 @@ function EscalaDetail({
         ? Math.floor((new Date(escala.data + "T00:00:00").getTime() - new Date(ultimaData + "T00:00:00").getTime()) / 86400000)
         : null;
 
-      disponiveis.push({ ...m, diasSemServir });
+      // Suspenso (FASE 6C): pode ser escalado à mão, mas aparece por último e sinalizado
+      disponiveis.push({ ...m, diasSemServir, motivo: m.suspenso ? "suspenso" : undefined });
     });
 
-    // Ordenação: menor score acumulado = maior prioridade; tiebreaker: mais dias sem servir
+    // Ordenação: suspensos por último; menor score acumulado = maior prioridade;
+    // tiebreaker: mais dias sem servir
     disponiveis.sort((a, b) => {
+      if (!!a.suspenso !== !!b.suspenso) return a.suspenso ? 1 : -1;
       if (a.score !== b.score) return a.score - b.score;
       return (b.diasSemServir ?? 365) - (a.diasSemServir ?? 365);
     });
@@ -6146,6 +6153,9 @@ function EscalaDetail({
                                                 className="text-xs"
                                               >
                                                 <span className="flex-1 truncate">{nomeExibicao(m.nome)}</span>
+                                                {m.suspenso && (
+                                                  <span className="ml-2 text-[10px] text-amber-600 shrink-0">suspenso</span>
+                                                )}
                                                 <span className="ml-2 text-[10px] text-muted-foreground tabular-nums shrink-0">
                                                   {m.score > 0 ? `${m.score}pts` : "0pts"}
                                                   {m.diasSemServir !== null ? ` · ${m.diasSemServir}d` : " · novo"}
