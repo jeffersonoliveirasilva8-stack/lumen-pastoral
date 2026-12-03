@@ -9,8 +9,8 @@ DECLARE
 
 BEGIN
   SET LOCAL statement_timeout = '60s';
-  -- Trava: só aplica se a RPC atual for exatamente a versão da migration 254.
-  SELECT string_agg(md5(prosrc), ','), string_agg(pg_get_function_identity_arguments(oid), ' | ')
+  -- Trava: só aplica se a RPC atual for a versão da migration 254 (ignorando CRLF e espaços no fim das linhas).
+  SELECT string_agg(md5(regexp_replace(replace(prosrc, chr(13), ''), '[ \t]+\n', E'\n', 'g')), ','), string_agg(pg_get_function_identity_arguments(oid), ' | ')
     INTO v_md5, v_args
   FROM pg_proc WHERE proname = 'coord_enviar_aviso_pastoral' AND pronamespace = 'public'::regnamespace;
   IF v_md5 IS DISTINCT FROM 'eeb9b1901560b1e4d99df393dc86af8d' THEN
