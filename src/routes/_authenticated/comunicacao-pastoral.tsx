@@ -505,6 +505,7 @@ function ComunicacaoPastoralPage() {
           total_enviados,
           total_falhas,
           criado_em,
+          remetente_nome,
           remetente:membros!remetente_id(nome),
           destinatario_membro_id,
           destinatario_ministerio_id,
@@ -527,7 +528,7 @@ function ComunicacaoPastoralPage() {
         total_enviados:       row.total_enviados,
         total_falhas:         row.total_falhas,
         criado_em:            row.criado_em,
-        remetente_nome:       row.remetente?.nome ?? "—",
+        remetente_nome:       row.remetente?.nome ?? row.remetente_nome ?? "—",
         destinatario_tipo:    row.destinatario_membro_id
           ? "individual"
           : row.destinatario_ministerio_id

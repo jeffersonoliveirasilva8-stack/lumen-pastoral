@@ -17,6 +17,7 @@
 
 // @ts-ignore — import de URL válido no runtime Deno
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { comRetry } from "../_shared/retry-http.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -681,6 +682,44 @@ function tEventoConvite(nome: string, paroquia: string, titulo: string, data: st
   return baseLayout(paroquia, body, siteUrl);
 }
 
+// ─── Consulta de disponibilidade (Consultas extraordinárias) ──────────────────
+// Reaproveita os campos genéricos do body: escalaTitulo = título da consulta,
+// escalaData = prazo de resposta já formatado ("DD/MM/AAAA às HH:MM").
+function tConsultaDisponibilidade(nome: string, paroquia: string, titulo: string, prazo: string, siteUrl: string): string {
+  const sn = htmlSafe(nome) || "Servidor(a)";
+  const sp = htmlSafe(paroquia);
+  const st = htmlSafe(titulo);
+  const sz = htmlSafe(prazo);
+  const portalUrl = `${siteUrl}/portal-membro/disponibilidade`;
+  const body = `
+    <h1>Consulta de disponibilidade &#128197;</h1>
+    <p>Ol&aacute;, <span class="hi">${sn}</span>!</p>
+    <p>
+      A coordena&ccedil;&atilde;o da <span class="hi">${sp}</span> quer saber se voc&ecirc;
+      consegue servir em uma celebra&ccedil;&atilde;o:
+    </p>
+    <table style="width:100%;border-collapse:collapse;margin:16px 0;">
+      <tr><td style="padding:6px 0;color:#888;font-size:13px;width:110px;">Consulta</td><td style="padding:6px 0;font-weight:600;color:#111;">${st}</td></tr>
+      <tr><td style="padding:6px 0;color:#888;font-size:13px;">Responder at&eacute;</td><td style="padding:6px 0;font-weight:600;color:#111;">${sz}</td></tr>
+    </table>
+    <p>Informe, por data (ou dia da semana) e por fun&ccedil;&atilde;o, se voc&ecirc; pode ou n&atilde;o:</p>
+    <div class="bw"><a href="${portalUrl}" class="btn">Responder no portal &rarr;</a></div>
+    <p class="note">Sua resposta vale s&oacute; para esta consulta e n&atilde;o altera suas indisponibilidades.</p>`;
+  return baseLayout(paroquia, body, siteUrl);
+}
+
+function tAvisoReserva(nome: string, paroquia: string, mensagem: string, siteUrl: string): string {
+  const sn = htmlSafe(nome) || "Servidor(a)";
+  const sm = htmlSafe(mensagem).replace(/\r?\n/g, "<br>");
+  const body = `
+    <h1>Aviso importante &#128276;</h1>
+    <p>Ol&aacute;, <span class="hi">${sn}</span>!</p>
+    <p>Tentamos avisar voc&ecirc; pelo WhatsApp, mas a mensagem n&atilde;o foi entregue. Segue o aviso:</p>
+    <div style="margin:16px 0;padding:14px 16px;background:#f8f6f1;border-radius:8px;color:#111;">${sm}</div>
+    <div class="bw"><a href="${siteUrl}/portal-membro" class="btn">Abrir o portal &rarr;</a></div>`;
+  return baseLayout(paroquia, body, siteUrl);
+}
+
 // ─── Gerador de ICS (para anexo no e-mail) ────────────────────────────────────
 
 function gerarIcsContent(titulo: string, data: string, horaInicio: string, horaFim: string, ministerio: string, local: string): string {
@@ -739,7 +778,9 @@ async function sendViaResend(o: SendOpts): Promise<{ ok: boolean; id?: string; e
     body.attachments = [{ filename: o.icsAttachment.filename, content: o.icsAttachment.content }];
   }
   const payload = new TextEncoder().encode(JSON.stringify(body));
-  const res = await fetch("https://api.resend.com/emails", {
+  // O Resend limita a 10 requisições/s: em disparo em massa responde 429. Repete com espera
+  // (respeita Retry-After) em vez de perder o e-mail.
+  const res = await comRetry(() => fetch("https://api.resend.com/emails", {
     method:  "POST",
     headers: {
       "Authorization": `Bearer ${o.apiKey}`,
@@ -747,7 +788,7 @@ async function sendViaResend(o: SendOpts): Promise<{ ok: boolean; id?: string; e
       "Accept":        "application/json",
     },
     body: payload,
-  });
+  }));
   if (!res.ok) {
     const err = await res.text();
     return { ok: false, error: `Resend ${res.status}: ${err}` };
@@ -820,8 +861,8 @@ Deno.serve(async (req) => {
       requesterId = user?.id ?? null;
     } catch { /* não-fatal — rate limit por destinatário ainda se aplica */ }
 
-    const body = await req.json() as { template: string; to?: string; nome?: string; paroquia?: string; code?: string; escalaTitulo?: string; escalaData?: string; escalaHora?: string; ministerioNome?: string; pendentes?: number; total?: number; redirectTo?: string; token?: string; from?: string; escalasItems?: Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>; acao?: string; status?: string; justificativa?: string };
-    const { template, nome = "", paroquia = "Pastoral", code = "", escalaTitulo = "", escalaData = "", escalaHora = "", ministerioNome = "", pendentes = 0, total = 0, redirectTo = "", token = "", from: bodyFrom = "", escalasItems = [] as Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>, acao = "", status: statusPresenca = "", justificativa = "" } = body;
+    const body = await req.json() as { template: string; to?: string; nome?: string; paroquia?: string; code?: string; escalaTitulo?: string; escalaData?: string; escalaHora?: string; ministerioNome?: string; pendentes?: number; total?: number; redirectTo?: string; token?: string; from?: string; escalasItems?: Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>; acao?: string; status?: string; justificativa?: string; mensagem?: string };
+    const { template, nome = "", paroquia = "Pastoral", code = "", escalaTitulo = "", escalaData = "", escalaHora = "", ministerioNome = "", pendentes = 0, total = 0, redirectTo = "", token = "", from: bodyFrom = "", escalasItems = [] as Array<{ titulo: string; data: string; hora: string; ministerioNome: string }>, acao = "", status: statusPresenca = "", justificativa = "", mensagem = "" } = body;
     let to = body.to ?? "";
 
     if (!template) return json({ ok: false, error: "Missing field: template" }, 400);
@@ -1000,6 +1041,14 @@ Deno.serve(async (req) => {
     } else if (template === "evento_convite") {
       subject = `${paroquia} — ${escalaTitulo || "Novo evento"}`;
       html    = tEventoConvite(nome, paroquia, escalaTitulo, escalaData, escalaHora, siteUrl);
+
+    } else if (template === "aviso_reserva") {
+      subject = `${paroquia} — Aviso importante`;
+      html    = tAvisoReserva(nome, paroquia, mensagem, siteUrl);
+
+    } else if (template === "consulta_disponibilidade") {
+      subject = `${paroquia} — Consulta de disponibilidade: ${escalaTitulo}`;
+      html    = tConsultaDisponibilidade(nome, paroquia, escalaTitulo, escalaData, siteUrl);
 
     // ── Escala publicada (notifica membro escalado) ──────────────────────────
     } else if (template === "escala_publicada") {

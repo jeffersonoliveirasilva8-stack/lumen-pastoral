@@ -48,6 +48,8 @@ type Substituicao = {
   aprovador_nome: string | null;
   aberta_para_membros: boolean;
   solene: boolean;
+  /** Troca indicada pelo próprio membro (menos de 48h, no lugar da recusa) */
+  indicado_pelo_solicitante?: boolean;
 };
 
 type Substituto = {
@@ -679,10 +681,14 @@ function SubstAdminCard({
               <HandHelping className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <div className="flex-1 min-w-0">
                 <p className="text-xs font-semibold text-blue-700 dark:text-blue-300">
-                  {subst.substituto_nome} quer substituir
+                  {subst.indicado_pelo_solicitante
+                    ? `${subst.solicitante_nome} indicou ${subst.substituto_nome} para ir no lugar`
+                    : `${subst.substituto_nome} quer substituir`}
                 </p>
                 <p className="text-[11px] text-blue-600/70 dark:text-blue-400/70">
-                  Aguarda aprovação · você também pode indicar outro membro
+                  {subst.indicado_pelo_solicitante
+                    ? "Menos de 48h · aprove a troca ou rejeite (o membro continua escalado)"
+                    : "Aguarda aprovação · você também pode indicar outro membro"}
                 </p>
               </div>
             </div>

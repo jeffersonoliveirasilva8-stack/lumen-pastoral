@@ -6,10 +6,11 @@ import { format } from "date-fns";
 import {
   Loader2, Home, Calendar, Trophy, User, LogOut, Flame,
   CalendarDays, MessageSquare, Bell, BookOpen, X,
-  CalendarRange, Zap, AlertCircle, ArrowLeftRight, HelpCircle,
+  CalendarRange, Zap, AlertCircle, ArrowLeftRight, HelpCircle, ClipboardList,
 } from "lucide-react";
 import { useMembroAuth } from "@/hooks/use-membro-auth";
 import { WelcomeGuide } from "@/components/portal/WelcomeGuide";
+import { ConsultaDisponibilidadeModal } from "@/components/portal/ConsultaDisponibilidadeModal";
 import { supabase } from "@/integrations/supabase/client";
 import { getLiturgicalDays } from "@/lib/liturgical-calendar";
 import { checkProfileCompleteness } from "@/lib/profile-completeness";
@@ -37,6 +38,7 @@ const NAV_SIDEBAR = [
   { to: "/portal-membro/home",           label: "Início",        icon: Home },
   { to: "/portal-membro/escalas",        label: "Escalas",       icon: Calendar },
   { to: "/portal-membro/substituicoes",  label: "Substituições", icon: ArrowLeftRight },
+  { to: "/portal-membro/disponibilidade", label: "Consultas",    icon: ClipboardList },
   { to: "/portal-membro/eventos",        label: "Agenda",        icon: CalendarDays },
   { to: "/portal-membro/liturgia",       label: "Liturgia",      icon: BookOpen },
   { to: "/portal-membro/ranking",        label: "Ranking",       icon: Trophy },
@@ -56,6 +58,7 @@ const NAV_BOTTOM = [
 
 // Drawer "Mais" — itens secundários
 const DRAWER_ITEMS = [
+  { to: "/portal-membro/disponibilidade", label: "Consultas",    icon: ClipboardList,  color: "bg-yellow-500" },
   { to: "/portal-membro/substituicoes", label: "Substituições", icon: ArrowLeftRight, color: "bg-orange-500" },
   { to: "/portal-membro/eventos",       label: "Agenda",        icon: CalendarDays,   color: "bg-blue-500" },
   { to: "/portal-membro/ranking",       label: "Ranking",       icon: Trophy,         color: "bg-amber-500" },
@@ -483,11 +486,17 @@ function PortalMembroLayout() {
         </main>
       </div>
 
-      <WelcomeGuide isCoordenador={
-        membro.tipo_acesso === "vice" ||
-        membro.tipo_acesso === "coordenador" ||
-        membro.tipo_acesso === "administrador"
-      } />
+      <WelcomeGuide
+        membroId={membro.id}
+        adiar={!profileCompleteness?.complete}
+        isCoordenador={
+          membro.tipo_acesso === "vice" ||
+          membro.tipo_acesso === "coordenador" ||
+          membro.tipo_acesso === "administrador"
+        }
+      />
+
+      <ConsultaDisponibilidadeModal membroId={membro.id} />
 
       {/* ── Drawer "Mais" ── */}
       <Drawer open={menuOpen} onOpenChange={setMenuOpen}>
