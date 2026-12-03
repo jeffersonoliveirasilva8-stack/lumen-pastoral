@@ -62,6 +62,14 @@ function CartaoConsulta({
     .flatMap((d) => c.funcoes.map((f) => mapa[chave(d, f.ministerio_id)]))
     .filter((v) => v !== undefined).length;
   const completo = respondidas === total;
+  // Marcou "não posso" em tudo → a coordenação precisa de uma justificativa.
+  const nenhumDia =
+    completo &&
+    total > 0 &&
+    c.datas.every((d) =>
+      c.funcoes.every((f) => mapa[chave(d, f.ministerio_id)] === false),
+    );
+  const faltaJustificativa = nenhumDia && obs.trim().length < 3;
 
   function definir(d: string, mid: string, v: boolean) {
     if (leitura) return;
@@ -234,24 +242,37 @@ function CartaoConsulta({
 
         {!leitura ? (
           <>
+            {nenhumDia && (
+              <p className="text-xs text-rose-700">
+                Você marcou que não pode em nenhum dia. Explique o motivo para a
+                coordenação (por exemplo, viagem ou trabalho).
+              </p>
+            )}
             <Input
               value={obs}
               maxLength={300}
               onChange={(e) => setObs(e.target.value)}
-              placeholder="Observação para a coordenação (opcional)"
+              aria-invalid={faltaJustificativa}
+              placeholder={
+                nenhumDia
+                  ? "Justificativa (obrigatória)"
+                  : "Observação para a coordenação (opcional)"
+              }
             />
             <Button
               className="w-full h-11 rounded-xl"
-              disabled={!completo || enviar.isPending}
+              disabled={!completo || faltaJustificativa || enviar.isPending}
               onClick={() => enviar.mutate()}
             >
               {enviar.isPending && (
                 <Loader2 className="h-4 w-4 animate-spin mr-2" />
               )}
               {completo
-                ? c.respondido_em
-                  ? "Atualizar resposta"
-                  : "Enviar resposta"
+                ? faltaJustificativa
+                  ? "Escreva a justificativa para enviar"
+                  : c.respondido_em
+                    ? "Atualizar resposta"
+                    : "Enviar resposta"
                 : `Faltam ${total - respondidas} respostas (sim ou não)`}
             </Button>
           </>

@@ -79,6 +79,8 @@ export async function enviarWhatsApp(
       evento_ref_id: eventoRefId,
       status:        "pending",
       telefone_hash: telefoneHash,
+      // Texto guardado para a reserva por e-mail/push (whatsapp-reconciliar).
+      mensagem,
     })
     .select("id")
     .single();
@@ -105,7 +107,7 @@ export async function enviarWhatsApp(
   // 5. Atualizar status conforme resultado do provider
   if (sendResult.ok) {
     // providerRef = UUID da notificação no notificationSrv — útil para reconciliação
-    await atualizarStatus(supabase, sendsId, "sent", undefined, sendResult.providerRef);
+    await atualizarStatus(supabase, sendsId, "sent", undefined, sendResult.providerRef, sendResult.providerRef);
     return { enviado: true, sendsId, provider: provider.name };
   }
 
@@ -127,12 +129,15 @@ async function atualizarStatus(
   status: "sent" | "failed" | "unknown",
   httpStatus?: number,
   detail?: string,
+  providerRef?: string,
 ): Promise<void> {
   const patch: Record<string, unknown> = {
     status,
     enviado_em:    status === "sent" ? new Date().toISOString() : undefined,
     resposta_http: httpStatus,
     resposta_body: detail ? detail.slice(0, 500) : undefined,
+    // Código do pedido no notificationSrv: permite consultar o estado real da entrega.
+    provider_ref:  providerRef,
   };
   // Remove campos undefined para não sobrescrever com NULL acidentalmente
   for (const k of Object.keys(patch)) {

@@ -31,6 +31,8 @@ export type EscalaMembroInput = {
   taxa_presenca?: number;
   /** Formações com presença confirmada nos últimos 6 meses. Usada no scoring de solenidades. */
   formacao_participacoes?: number;
+  /** Suspenso pela regra de presença: só é escalado em último recurso (vaga ficaria vazia). */
+  suspenso?: boolean;
 };
 
 export type EscalaFuncaoPedido = {
@@ -195,6 +197,7 @@ function _buildAndAllocate(
         prioridade_escala: m.prioridade_escala,
         taxa_presenca: m.taxa_presenca,
         formacao_participacoes: m.formacao_participacoes,
+        suspenso: m.suspenso ?? false,
       };
     });
 

@@ -48,6 +48,8 @@ type Membro = {
   restricoes_dia_semana: number[];
   sexo: "M" | "F" | null;
   prioridade_escala: string;
+  /** Suspenso pela regra de presença (FASE 6C): só é escalado em último recurso. */
+  suspenso?: boolean;
 };
 
 type MissaPadrao = {
@@ -1347,14 +1349,21 @@ export function AssistenteGeracaoEscalas({
   const gerarMutation = useMutation({
     mutationFn: async () => {
       // FASE 6C: recalcula elegibilidade fresca — nunca reutiliza cache React Query
-      const { elegiveis: membrosElegiveisFrecos } = await resolverElegibilidadeFase6c(
+      const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensos } = await resolverElegibilidadeFase6c(
         supabase as any,
         paroquiaId,
         membros,
       );
 
+      // Suspensos não saem da lista: entram marcados e o motor só os usa em último recurso,
+      // quando a vaga ficaria vazia (com alerta). Nunca à frente de quem está elegível.
+      const membrosComSuspensos: Membro[] = [
+        ...membrosElegiveisFrecos,
+        ...membrosSuspensos.map((m) => ({ ...m, suspenso: true })),
+      ];
+
       // Sempre recalcula com membros frescos — não reutiliza simulação pré-filtrada
-      const sim = await computarPlano(membrosElegiveisFrecos);
+      const sim = await computarPlano(membrosComSuspensos);
       const total = sim.plano.length;
       setProgresso({ atual: 0, total });
 

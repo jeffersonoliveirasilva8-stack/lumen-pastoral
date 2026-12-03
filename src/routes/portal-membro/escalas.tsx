@@ -7,7 +7,7 @@ import { ptBR } from "date-fns/locale";
 import {
   Loader2, Calendar, MapPin, CheckCircle2, XCircle,
   CalendarOff, History, ChevronDown, ChevronUp, Plus, X,
-  Shield, Users, AlertTriangle, Save, Trash2, CalendarPlus, Clock,
+  Shield, Users, AlertTriangle, Save, Trash2, CalendarPlus, Clock, UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useMembroAuth } from "@/hooks/use-membro-auth";
@@ -65,6 +65,9 @@ type MembroEscalado = {
   recusado_em: string | null;
   prazo_recusa_horas: number | null;
   prazo_recusa_expirado: boolean;
+  /** Substituição em andamento desta vaga (só vem preenchida na vaga do próprio membro). */
+  substituicao_status: string | null;
+  substituto_indicado_nome: string | null;
 };
 
 type EscalaPublicada = {
@@ -150,6 +153,11 @@ function PortalMembroEscalas() {
   const [sugestaoModal, setSugestaoModal] = useState<{ substituicao_id: string; ministerio_id: string } | null>(null);
   const [sugestaoSearch, setSugestaoSearch] = useState("");
   const [sugestaoSelecionado, setSugestaoSelecionado] = useState<{ id: string; nome: string } | null>(null);
+  // Menos de 48h: em vez de recusar, o membro indica quem vai no lugar (a coordenação aprova)
+  const [indicarModal, setIndicarModal] = useState<{ escala_membro_id: string; escala: EscalaPublicada; ministerio_nome: string } | null>(null);
+  const [indicarSearch, setIndicarSearch] = useState("");
+  const [indicarSelecionado, setIndicarSelecionado] = useState<{ id: string; nome: string } | null>(null);
+  const [indicarMotivo, setIndicarMotivo] = useState("");
 
   // ── Realtime ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -244,6 +252,8 @@ function PortalMembroEscalas() {
           recusado_em: em.recusado_em ?? null,
           prazo_recusa_horas: em.prazo_recusa_horas ?? null,
           prazo_recusa_expirado: em.prazo_recusa_expirado ?? false,
+          substituicao_status: em.substituicao_status ?? null,
+          substituto_indicado_nome: em.substituto_indicado_nome ?? null,
         })),
       }));
     },
@@ -707,6 +717,79 @@ function PortalMembroEscalas() {
     onError: () => toast.error("Erro ao enviar sugestão."),
   });
 
+  // ── Indicar substituto (menos de 48h) ─────────────────────────────────
+  const fecharIndicar = () => {
+    setIndicarModal(null);
+    setIndicarSearch("");
+    setIndicarSelecionado(null);
+    setIndicarMotivo("");
+  };
+
+  const { data: substitutosIndicaveis = [], isLoading: loadingIndicaveis } = useQuery<{ membro_id: string; nome: string }[]>({
+    queryKey: ["portal-substitutos-escala", indicarModal?.escala_membro_id],
+    enabled: !!indicarModal?.escala_membro_id,
+    staleTime: 60 * 1000,
+    queryFn: async () => {
+      const { data, error } = await anyDb.rpc("portal_buscar_substitutos_escala", {
+        p_escala_membro_id: indicarModal!.escala_membro_id,
+      });
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+
+  const indicarMutation = useMutation({
+    mutationFn: async (args: { escala_membro_id: string; substituto_id: string; motivo: string }) => {
+      const { data, error } = await anyDb.rpc("portal_indicar_substituto", {
+        p_escala_membro_id: args.escala_membro_id,
+        p_substituto_id:    args.substituto_id,
+        p_motivo:           args.motivo,
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error ?? "Erro ao indicar substituto");
+      return data as { substituicao_id: string; substituto_nome: string | null };
+    },
+    onSuccess: (data, args) => {
+      qc.invalidateQueries({ queryKey: ["pm-todas-escalas", membro!.paroquia_id] });
+      qc.invalidateQueries({ queryKey: ["portal-home-escalas", membro!.id] });
+      qc.invalidateQueries({ queryKey: ["pm-substituicoes", membro!.id] });
+      toast.success("Pedido enviado. A troca vale depois que a coordenação aprovar.");
+      // Avisa a coordenação no WhatsApp (o in-app e o push saem do banco)
+      const ctx = indicarModal;
+      anyDb.functions.invoke("notificar-whatsapp", {
+        body: {
+          evento: "nova_substituicao",
+          ref_id: data.substituicao_id,
+          paroquia_id: membro?.paroquia_id ?? "",
+          dados: {
+            escala:      ctx?.escala.titulo ?? "",
+            ministerio:  ctx?.ministerio_nome ?? "",
+            solicitante: membro?.nome ?? "",
+            motivo:      `${args.motivo} · Substituto indicado: ${data.substituto_nome ?? "—"} (aguarda aprovação)`,
+          },
+        },
+      }).catch(() => {});
+      fecharIndicar();
+    },
+    onError: (e: Error) => {
+      const msg: Record<string, string> = {
+        motivo_obrigatorio:       "Informe o motivo.",
+        substituicao_ja_ativa:    "Já existe um pedido de substituição para esta escala.",
+        fora_do_ministerio:       "Essa pessoa não serve nesta função.",
+        ja_escalado_nesta_escala: "Essa pessoa já está escalada nesta celebração.",
+        indisponivel_na_data:     "Essa pessoa marcou indisponibilidade nesse dia.",
+        membro_invalido:          "Membro não encontrado ou inativo.",
+        escala_passada:           "Esta escala já passou.",
+        status_invalido:          "Não é possível pedir substituição nesta escala.",
+      };
+      toast.error(msg[e.message] ?? e.message);
+    },
+  });
+
+  const indicaveisFiltered = substitutosIndicaveis.filter((m) =>
+    !indicarSearch || m.nome.toLowerCase().includes(indicarSearch.toLowerCase())
+  );
+
   const membrosFiltered = membrosMinisterio.filter((m) =>
     !sugestaoSearch || m.nome.toLowerCase().includes(sugestaoSearch.toLowerCase())
   );
@@ -864,6 +947,9 @@ function PortalMembroEscalas() {
                           onUpdateMemberStatus={(id, status) =>
                             updateMembroStatusMutation.mutate({ escala_id: esc.id, escala_membro_id: id, status })
                           }
+                          onIndicarSubstituto={(escala_membro_id, ministerioNome) =>
+                            setIndicarModal({ escala_membro_id, escala: esc, ministerio_nome: ministerioNome })
+                          }
                           saving={responderMutation.isPending}
                           savingStatus={updateMembroStatusMutation.isPending}
                         />
@@ -898,6 +984,79 @@ function PortalMembroEscalas() {
           <HistoricoTab historico={historico} loading={loadingHistorico} />
         </TabsContent>
       </Tabs>
+
+      {/* Dialog: indicar substituto (menos de 48h — no lugar da recusa) */}
+      <Dialog open={!!indicarModal} onOpenChange={(o) => { if (!o) fecharIndicar(); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Quem vai no seu lugar?</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Faltam menos de {indicarModal?.escala.membrosEscalados.find((m) => m.id === indicarModal?.escala_membro_id)?.prazo_recusa_horas ?? 48}h
+            para <span className="font-medium text-foreground">{indicarModal?.escala.titulo}</span>, então não é mais possível recusar.
+            Indique quem vai no seu lugar. A troca só vale depois que a coordenação aprovar; até lá, você continua escalado.
+          </p>
+          <Input
+            placeholder="Buscar por nome…"
+            value={indicarSearch}
+            onChange={(e) => { setIndicarSearch(e.target.value); setIndicarSelecionado(null); }}
+          />
+          {indicarSelecionado ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/5 px-3 py-2.5">
+              <p className="text-sm font-medium">{indicarSelecionado.nome}</p>
+              <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => setIndicarSelecionado(null)}>Trocar</Button>
+            </div>
+          ) : (
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+              {loadingIndicaveis && (
+                <div className="flex justify-center py-3"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
+              )}
+              {indicaveisFiltered.slice(0, 20).map((m) => (
+                <button
+                  key={m.membro_id}
+                  onClick={() => setIndicarSelecionado({ id: m.membro_id, nome: m.nome })}
+                  className="w-full text-left rounded-xl border border-border px-3 py-2 text-sm hover:bg-muted/50 transition-colors"
+                >
+                  {m.nome}
+                </button>
+              ))}
+              {!loadingIndicaveis && indicaveisFiltered.length === 0 && (
+                <p className="text-xs text-muted-foreground text-center py-3">
+                  {indicarSearch ? "Nenhum membro encontrado." : "Ninguém disponível nesta função para essa data. Fale com a coordenação."}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Motivo <span className="text-destructive">(obrigatório)</span></p>
+            <textarea
+              className="w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none focus:border-ring resize-none"
+              placeholder="Ex: compromisso de trabalho, viagem em família…"
+              rows={2}
+              value={indicarMotivo}
+              onChange={(e) => setIndicarMotivo(e.target.value)}
+            />
+            {indicarMotivo.trim().length > 0 && indicarMotivo.trim().length < 10 && (
+              <p className="text-[11px] text-destructive">Digite ao menos 10 caracteres.</p>
+            )}
+          </div>
+          <DialogFooter className="flex-col gap-2 sm:flex-row">
+            <Button
+              className="flex-1"
+              disabled={!indicarSelecionado || indicarMotivo.trim().length < 10 || indicarMutation.isPending}
+              onClick={() => indicarModal && indicarSelecionado && indicarMutation.mutate({
+                escala_membro_id: indicarModal.escala_membro_id,
+                substituto_id:    indicarSelecionado.id,
+                motivo:           indicarMotivo.trim(),
+              })}
+            >
+              {indicarMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              Enviar para aprovação
+            </Button>
+            <Button variant="ghost" onClick={fecharIndicar}>Cancelar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Dialog: sugerir substituto após recusa */}
       <Dialog open={!!sugestaoModal} onOpenChange={(o) => { if (!o) { setSugestaoModal(null); setSugestaoSearch(""); setSugestaoSelecionado(null); } }}>
@@ -1103,7 +1262,7 @@ function CalendarioPreferenciaCard({
 
 function EscalaPortalCard({
   escala, confirmacaoAtiva, membroId, isAdministrador,
-  onResponder, onUpdateMemberStatus, saving, savingStatus,
+  onResponder, onUpdateMemberStatus, onIndicarSubstituto, saving, savingStatus,
 }: {
   escala: EscalaPublicada;
   confirmacaoAtiva: boolean;
@@ -1111,6 +1270,7 @@ function EscalaPortalCard({
   isAdministrador: boolean;
   onResponder: (escala_membro_id: string, status: string, justificativa?: string, ministerioNome?: string) => void;
   onUpdateMemberStatus: (escala_membro_id: string, status: string) => void;
+  onIndicarSubstituto: (escala_membro_id: string, ministerioNome: string) => void;
   saving: boolean;
   savingStatus: boolean;
 }) {
@@ -1125,6 +1285,9 @@ function EscalaPortalCard({
   const isConfirmado = myMembro?.status === "confirmado";
   const isRecusado   = myMembro?.status === "recusado";
   const prazoExpirado = myMembro?.prazo_recusa_expirado ?? false;
+  const substituicaoEmAndamento = myMembro?.substituicao_status ?? null;
+  // Menos de 48h: não recusa mais; só pode indicar quem vai no lugar
+  const podeIndicar = !!myMembro && prazoExpirado && !substituicaoEmAndamento && (isPendente || isConfirmado);
 
   const dateObj    = new Date(escala.data + "T12:00:00");
   const dayNum     = format(dateObj, "d");
@@ -1277,21 +1440,31 @@ function EscalaPortalCard({
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
               Confirmar
             </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-destructive border-destructive/30 hover:bg-destructive/10 rounded-xl"
-              disabled={prazoExpirado}
-              onClick={() => setRecusando(true)}
-              title={prazoExpirado ? `Prazo para recusa encerrado (${myMembro.prazo_recusa_horas}h de antecedência)` : undefined}
-            >
-              <XCircle className="h-3.5 w-3.5" />
-              Recusar
-            </Button>
+            {!prazoExpirado ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="text-destructive border-destructive/30 hover:bg-destructive/10 rounded-xl"
+                onClick={() => setRecusando(true)}
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                Recusar
+              </Button>
+            ) : podeIndicar ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="rounded-xl"
+                onClick={() => onIndicarSubstituto(myMembro.id, myMembro.ministerio_nome)}
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Indicar substituto
+              </Button>
+            ) : null}
           </div>
-          {prazoExpirado && (
+          {prazoExpirado && !substituicaoEmAndamento && (
             <p className="text-[11px] text-muted-foreground text-center">
-              Prazo para recusa encerrado. Apenas confirmação disponível. Fale com a coordenação se precisar de ajuda.
+              Faltam menos de {myMembro.prazo_recusa_horas ?? 48}h: não é mais possível recusar. Se não puder ir, indique quem vai no seu lugar; a coordenação aprova a troca.
             </p>
           )}
         </div>
@@ -1329,6 +1502,14 @@ function EscalaPortalCard({
         </div>
       )}
 
+      {myMembro && substituicaoEmAndamento && (
+        <div className="border-t border-border/40 px-4 py-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/5">
+          {substituicaoEmAndamento === "com_voluntario" && myMembro.substituto_indicado_nome
+            ? `Troca pedida: ${myMembro.substituto_indicado_nome} no seu lugar. Aguardando aprovação da coordenação; até lá você continua escalado.`
+            : "Pedido de substituição em aberto. Aguardando a coordenação."}
+        </div>
+      )}
+
       {myMembro && isRecusado && myMembro.recusado_em && (
         <div className="border-t border-border/40 px-4 py-2 text-[11px] text-muted-foreground">
           Recusado em {format(new Date(myMembro.recusado_em), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}
@@ -1347,11 +1528,21 @@ function EscalaPortalCard({
             >
               {isConfirmado ? "Cancelar confirmação" : "Mudar resposta"}
             </Button>
-          ) : (
+          ) : isConfirmado && podeIndicar ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="w-full text-muted-foreground text-xs h-8 rounded-xl"
+              onClick={() => onIndicarSubstituto(myMembro.id, myMembro.ministerio_nome)}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Não vou poder ir: indicar substituto
+            </Button>
+          ) : !substituicaoEmAndamento ? (
             <p className="text-[11px] text-muted-foreground text-center py-1">
               Prazo encerrado — fale com a coordenação para alterações.
             </p>
-          )}
+          ) : null}
         </div>
       )}
 
