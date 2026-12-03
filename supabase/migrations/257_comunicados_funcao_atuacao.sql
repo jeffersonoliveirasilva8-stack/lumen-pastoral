@@ -1,14 +1,20 @@
--- Migration 245: segmentação de Comunicados por atuação pastoral.
--- (Renumerada de 243 para 245: 243 e 244 já foram usadas pelas correções de recusa de escala.)
--- Parte da versão da migration 176 de coord_enviar_aviso_pastoral e acrescenta:
---   * filtro por atuação (membro_atuacoes / atuacoes_pastorais);
---   * validação de IDs e segmentos contra a paróquia do remetente;
---   * telefone em branco não conta como telefone (mesma regra do _pode_enviar_whatsapp);
---   * mensagem vazia/longa devolve erro amigável em vez de exceção de CHECK;
---   * trava por remetente (pg_advisory_xact_lock) para o limite de 3/hora valer mesmo com cliques simultâneos;
---   * bloqueio de reenvio idêntico (mesmo remetente, texto e segmento) em 10 minutos;
---   * search_path fixo na função SECURITY DEFINER.
--- O filtro de função já existe em ministerios/membro_ministerios; a interface o identifica como "Função".
+-- Migration 257 — Comunicados: filtro por Atuação + reforços de envio
+--
+-- Parte da versão da migration 254 de coord_enviar_aviso_pastoral (acesso de
+-- responsável via user_roles, remetente_user_id/remetente_nome, sem mm.ativo) e
+-- acrescenta, sem afrouxar nada:
+--   * 6º parâmetro p_destinatario_atuacao_id (membro_atuacoes / atuacoes_pastorais);
+--   * membro, função, escala (publicada) e atuação validados contra a paróquia do aviso;
+--   * apenas um segmento por envio;
+--   * mensagem vazia ou com mais de 1000 caracteres devolve erro amigável;
+--   * telefone em branco não conta como elegível (mesma regra de _pode_enviar_whatsapp);
+--   * zero elegíveis devolve erro e não consome o limite por hora;
+--   * pg_advisory_xact_lock por remetente: o limite de 3/hora vale mesmo com cliques
+--     simultâneos (antes, dois envios ao mesmo tempo passavam do limite);
+--   * reenvio idêntico (mesmo remetente, texto e segmento) em 10 minutos é bloqueado;
+--   * EXECUTE só para authenticated (antes PUBLIC/anon também tinham).
+-- Substitui a migration 243/245 do PR #18, que partia da 176 e desfaria a 254.
+-- Idempotente.
 
 ALTER TABLE public.comunicacao_pastoral_mensagens
   ADD COLUMN IF NOT EXISTS destinatario_atuacao_id uuid REFERENCES public.atuacoes_pastorais(id) ON DELETE SET NULL;
@@ -22,8 +28,9 @@ ALTER TABLE public.comunicacao_pastoral_mensagens
      (destinatario_atuacao_id IS NOT NULL)::int) <= 1
   );
 
--- Remove a assinatura antiga (5 argumentos). Como o novo sexto argumento tem DEFAULT NULL,
--- manter ambas as versões deixa chamadas com 5 argumentos ambíguas no PostgREST/PostgreSQL.
+-- Com o 6º argumento DEFAULT NULL, manter a assinatura de 5 argumentos deixaria
+-- chamadas com argumentos nomeados ambíguas. O frontend usa argumentos nomeados,
+-- então a versão antiga dele continua funcionando com a nova assinatura.
 DROP FUNCTION IF EXISTS public.coord_enviar_aviso_pastoral(uuid, text, uuid, uuid, uuid);
 
 CREATE OR REPLACE FUNCTION public.coord_enviar_aviso_pastoral(
@@ -32,7 +39,7 @@ CREATE OR REPLACE FUNCTION public.coord_enviar_aviso_pastoral(
   p_destinatario_membro_id     uuid DEFAULT NULL,
   p_destinatario_ministerio_id uuid DEFAULT NULL,
   p_destinatario_escala_id     uuid DEFAULT NULL,
-  p_destinatario_atuacao_id   uuid DEFAULT NULL
+  p_destinatario_atuacao_id    uuid DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -41,6 +48,7 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_remetente_id   uuid;
+  v_remetente_user uuid;
   v_remetente_nome text;
   v_paroquia_nome  text;
   v_mensagem_id    uuid;
@@ -53,15 +61,31 @@ DECLARE
   c_max_dest       constant int := 200;
   c_max_hora       constant int := 3;
 BEGIN
+  -- 1) Ficha de membro com acesso de coordenação.
   SELECT m.id, m.nome INTO v_remetente_id, v_remetente_nome
   FROM   membros m
   WHERE  m.auth_user_id = auth.uid()
     AND  m.paroquia_id  = p_paroquia_id
     AND  m.tipo_acesso  IN ('auxiliar','vice','coordenador','administrador')
-    AND  m.ativo        = true;
+    AND  m.ativo        = true
+  LIMIT 1;
 
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'error', 'Sem permissão para enviar avisos pastorais');
+  -- 2) Responsável sem ficha de membro: user_roles na paróquia do aviso (migration 254).
+  IF v_remetente_id IS NULL THEN
+    IF auth.uid() IS NOT NULL AND EXISTS (
+         SELECT 1 FROM user_roles ur
+         WHERE ur.user_id     = auth.uid()
+           AND ur.paroquia_id = p_paroquia_id
+           AND ur.role IN ('super_admin','admin_paroquial','coordenador')
+       ) THEN
+      v_remetente_user := auth.uid();
+      SELECT COALESCE(NULLIF(btrim(pr.nome_completo), ''), 'Coordenação')
+        INTO v_remetente_nome
+        FROM profiles pr WHERE pr.id = auth.uid();
+      v_remetente_nome := COALESCE(v_remetente_nome, 'Coordenação');
+    ELSE
+      RETURN jsonb_build_object('ok', false, 'error', 'Sem permissão para enviar avisos pastorais');
+    END IF;
   END IF;
 
   IF p_mensagem IS NULL OR char_length(btrim(p_mensagem)) = 0 THEN
@@ -110,16 +134,16 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Atuação inválida ou pertencente a outra paróquia.');
   END IF;
 
-  -- Serializa disparos do mesmo remetente: sem isso, dois cliques simultâneos
-  -- leem a mesma contagem e ambos passam do limite de 3 por hora.
-  PERFORM pg_advisory_xact_lock(hashtextextended('coord_enviar_aviso_pastoral:' || v_remetente_id::text, 0));
+  -- Serializa disparos do mesmo remetente (ficha ou login) até o fim da transação.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'coord_enviar_aviso_pastoral:' || COALESCE(v_remetente_id, v_remetente_user)::text, 0));
 
-  -- Reenvio idêntico (mesmo texto e mesmo segmento) em menos de 10 minutos é
-  -- tratado como duplicidade: cada disparo gera um evento_ref_id novo, então a
-  -- deduplicação de whatsapp_sends não pegaria esse caso.
+  -- Reenvio idêntico em menos de 10 minutos = duplicidade (cada disparo gera um
+  -- evento_ref_id novo, então a deduplicação de whatsapp_sends não pegaria).
   IF EXISTS (
     SELECT 1 FROM comunicacao_pastoral_mensagens cm
-    WHERE cm.remetente_id = v_remetente_id
+    WHERE cm.remetente_id      IS NOT DISTINCT FROM v_remetente_id
+      AND cm.remetente_user_id IS NOT DISTINCT FROM v_remetente_user
       AND cm.paroquia_id  = p_paroquia_id
       AND cm.criado_em    > now() - interval '10 minutes'
       AND cm.mensagem     = p_mensagem
@@ -132,13 +156,15 @@ BEGIN
   END IF;
 
   DELETE FROM comunicacao_pastoral_rate_limit
-  WHERE  remetente_id = v_remetente_id
+  WHERE  remetente_id IS NOT DISTINCT FROM v_remetente_id
+    AND  remetente_user_id IS NOT DISTINCT FROM v_remetente_user
     AND  paroquia_id  = p_paroquia_id
     AND  criado_em    < now() - interval '1 hour';
 
   SELECT COUNT(*) INTO v_disparos_hora
   FROM   comunicacao_pastoral_rate_limit
-  WHERE  remetente_id = v_remetente_id
+  WHERE  remetente_id IS NOT DISTINCT FROM v_remetente_id
+    AND  remetente_user_id IS NOT DISTINCT FROM v_remetente_user
     AND  paroquia_id  = p_paroquia_id;
 
   IF v_disparos_hora >= c_max_hora THEN
@@ -168,7 +194,6 @@ BEGIN
         SELECT 1 FROM membro_ministerios mm
         WHERE  mm.membro_id     = m.id
           AND  mm.ministerio_id = p_destinatario_ministerio_id
-          AND  mm.ativo         = true
       )
       WHEN p_destinatario_escala_id IS NOT NULL     THEN EXISTS (
         SELECT 1 FROM escala_membros em2
@@ -176,13 +201,12 @@ BEGIN
           AND  em2.escala_id = p_destinatario_escala_id
           AND  em2.ativo IS NOT FALSE
       )
-            WHEN p_destinatario_atuacao_id IS NOT NULL THEN EXISTS (
+      WHEN p_destinatario_atuacao_id IS NOT NULL    THEN EXISTS (
         SELECT 1 FROM membro_atuacoes ma
-        JOIN atuacoes_pastorais ap ON ap.id = ma.atuacao_id
-        WHERE ma.membro_id = m.id AND ma.atuacao_id = p_destinatario_atuacao_id
-          AND ap.paroquia_id = p_paroquia_id AND ap.ativo = true
+        WHERE  ma.membro_id  = m.id
+          AND  ma.atuacao_id = p_destinatario_atuacao_id
       )
-ELSE true
+      ELSE true
     END;
 
   IF v_total = 0 THEN
@@ -196,14 +220,14 @@ ELSE true
     );
   END IF;
 
-  INSERT INTO comunicacao_pastoral_rate_limit (remetente_id, paroquia_id)
-  VALUES (v_remetente_id, p_paroquia_id);
+  INSERT INTO comunicacao_pastoral_rate_limit (remetente_id, remetente_user_id, paroquia_id)
+  VALUES (v_remetente_id, v_remetente_user, p_paroquia_id);
 
   INSERT INTO comunicacao_pastoral_mensagens (
-    paroquia_id, remetente_id, mensagem,
+    paroquia_id, remetente_id, remetente_user_id, remetente_nome, mensagem,
     destinatario_membro_id, destinatario_ministerio_id, destinatario_escala_id, destinatario_atuacao_id
   ) VALUES (
-    p_paroquia_id, v_remetente_id, p_mensagem,
+    p_paroquia_id, v_remetente_id, v_remetente_user, v_remetente_nome, p_mensagem,
     p_destinatario_membro_id, p_destinatario_ministerio_id, p_destinatario_escala_id, p_destinatario_atuacao_id
   )
   RETURNING id INTO v_mensagem_id;
@@ -225,7 +249,6 @@ ELSE true
           SELECT 1 FROM membro_ministerios mm
           WHERE  mm.membro_id     = m.id
             AND  mm.ministerio_id = p_destinatario_ministerio_id
-            AND  mm.ativo         = true
         )
         WHEN p_destinatario_escala_id IS NOT NULL     THEN EXISTS (
           SELECT 1 FROM escala_membros em2
@@ -233,13 +256,12 @@ ELSE true
             AND  em2.escala_id = p_destinatario_escala_id
             AND  em2.ativo IS NOT FALSE
         )
-              WHEN p_destinatario_atuacao_id IS NOT NULL THEN EXISTS (
-        SELECT 1 FROM membro_atuacoes ma
-        JOIN atuacoes_pastorais ap ON ap.id = ma.atuacao_id
-        WHERE ma.membro_id = m.id AND ma.atuacao_id = p_destinatario_atuacao_id
-          AND ap.paroquia_id = p_paroquia_id AND ap.ativo = true
-      )
-ELSE true
+        WHEN p_destinatario_atuacao_id IS NOT NULL    THEN EXISTS (
+          SELECT 1 FROM membro_atuacoes ma
+          WHERE  ma.membro_id  = m.id
+            AND  ma.atuacao_id = p_destinatario_atuacao_id
+        )
+        ELSE true
       END
   LOOP
     INSERT INTO comunicacao_pastoral_destinatarios (mensagem_id, membro_id)
@@ -266,7 +288,7 @@ ELSE true
         'Authorization', 'Bearer ' || _cfg_anon_key(),
         'X-Wa-Secret',   v_wa_secret
       ),
-      body    := v_payload          -- fix: era v_payload::text
+      body    := v_payload
     );
 
     v_total := v_total + 1;
@@ -284,10 +306,8 @@ ELSE true
 END;
 $$;
 
-
--- SECURITY DEFINER: permitir execução apenas a usuários autenticados; a própria RPC
--- valida papel, vínculo e paróquia antes de qualquer disparo.
 REVOKE ALL ON FUNCTION public.coord_enviar_aviso_pastoral(uuid, text, uuid, uuid, uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.coord_enviar_aviso_pastoral(uuid, text, uuid, uuid, uuid, uuid) FROM anon;
 GRANT EXECUTE ON FUNCTION public.coord_enviar_aviso_pastoral(uuid, text, uuid, uuid, uuid, uuid) TO authenticated;
+
 NOTIFY pgrst, 'reload schema';
