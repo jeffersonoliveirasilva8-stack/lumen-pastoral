@@ -12,14 +12,9 @@
 //     → whatsapp_sends sent/failed/unknown
 //
 // Regras:
-//   - Destinatários: fichas ativas (membros) da paróquia que tenham
-//       (a) tipo_acesso em ('coordenador','vice','administrador','auxiliar'), ou
-//       (b) login com papel de responsável NA PARÓQUIA em user_roles
-//           (coordenador, admin_paroquial, super_admin — mesmos papéis da 254),
-//           ligado à ficha por membros.auth_user_id.
-//     Quem só tem login de responsável, sem ficha de membro, não recebe
-//     WhatsApp: não há telefone nem consentimento (whatsapp_opt_in) gravados,
-//     e whatsapp_sends exige membro_id.
+//   - Destinatários: membros da paróquia com tipo_acesso em
+//     ('coordenador','vice','administrador') e ativo=true — o mesmo critério
+//     já usado nos pushes à coordenação (migration 161 e notificar-whatsapp).
 //   - Uma mensagem por pessoa: deduplicado por membro_id e também por
 //     telefone normalizado (dois cadastros com o mesmo número recebem 1 só).
 //   - Quem gerou o evento não recebe aviso sobre a própria ação.
@@ -35,8 +30,7 @@ import {
   type TemplateContext,
 } from "./whatsapp-contracts.ts";
 
-export const TIPOS_ACESSO_COORDENACAO = ["coordenador", "vice", "administrador", "auxiliar"] as const;
-export const PAPEIS_RESPONSAVEL = ["coordenador", "admin_paroquial", "super_admin"] as const;
+export const TIPOS_ACESSO_COORDENACAO = ["coordenador", "vice", "administrador"] as const;
 
 export type CoordenadorRow = {
   id: string;
@@ -161,49 +155,18 @@ export async function notificarCoordenacaoWhatsApp(
   provider: IWhatsAppProvider,
   input: NotificarCoordenacaoInput,
 ): Promise<ResumoCoordenacao> {
-  const erroConsulta = (msg: string): ResumoCoordenacao => {
-    console.error("[coord-whatsapp] Erro ao buscar coordenação:", msg);
-    return { destinatarios: 0, enviados: 0, pulados: 0, falhas: 0, resultados: [], erro: "erro_consulta_coordenacao" };
-  };
-  const COLS = "id, nome, whatsapp_telefone, whatsapp_opt_in, conta_ativada";
-
-  // (a) fichas com acesso de coordenação
-  const porFicha = await supabase
+  const { data, error } = await supabase
     .from("membros")
-    .select(COLS)
+    .select("id, nome, whatsapp_telefone, whatsapp_opt_in, conta_ativada")
     .eq("paroquia_id", input.paroquiaId)
     .eq("ativo", true)
     .in("tipo_acesso", [...TIPOS_ACESSO_COORDENACAO])
     .order("id");
-  if (porFicha.error) return erroConsulta(porFicha.error.message);
 
-  // (b) logins com papel de responsável na paróquia → fichas ligadas a eles
-  const papeis = await supabase
-    .from("user_roles")
-    .select("user_id")
-    .eq("paroquia_id", input.paroquiaId)
-    .in("role", [...PAPEIS_RESPONSAVEL]);
-  if (papeis.error) return erroConsulta(papeis.error.message);
-  const userIds = [...new Set(((papeis.data ?? []) as { user_id: string | null }[])
-    .map((r) => r.user_id).filter((u): u is string => !!u))];
-
-  let porPapel: CoordenadorRow[] = [];
-  if (userIds.length > 0) {
-    const r = await supabase
-      .from("membros")
-      .select(COLS)
-      .eq("paroquia_id", input.paroquiaId)
-      .eq("ativo", true)
-      .in("auth_user_id", userIds)
-      .order("id");
-    if (r.error) return erroConsulta(r.error.message);
-    porPapel = (r.data ?? []) as CoordenadorRow[];
+  if (error) {
+    console.error("[coord-whatsapp] Erro ao buscar coordenação:", error.message);
+    return { destinatarios: 0, enviados: 0, pulados: 0, falhas: 0, resultados: [], erro: "erro_consulta_coordenacao" };
   }
-
-  // Ordem estável por id; selecionarDestinatarios remove repetidos
-  // (ficha que aparece pelos dois critérios conta uma vez só).
-  const data = [...((porFicha.data ?? []) as CoordenadorRow[]), ...porPapel]
-    .sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
 
   const destinatarios = selecionarDestinatarios(
     (data ?? []) as CoordenadorRow[],

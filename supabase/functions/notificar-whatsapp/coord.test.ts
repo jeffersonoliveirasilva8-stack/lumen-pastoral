@@ -22,11 +22,6 @@
 //   CW-20 eventos.ts: estado da substituição/membro validado por tipo de evento
 //   CW-21 eventos.ts: isolamento por paróquia (solicitante/escala de outra paróquia)
 //   CW-22 erro ao buscar a coordenação → resumo.erro e fallback por erro_central
-//   CW-23 auxiliar recebe; ficha comum ligada a login com papel de responsável
-//         (user_roles) na paróquia recebe; papel de outra paróquia ou papel
-//         sem poder (servidor/lider) não; ficha pelos dois critérios = 1 envio
-//   CW-24 login de responsável sem ficha de membro não gera envio
-//   CW-25 erro ao ler user_roles → erro_consulta_coordenacao, nada é enviado
 
 import { assert, assertEquals, assertMatch } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
@@ -138,7 +133,7 @@ function cenario(falharTabelas: string[] = []) {
       membro("c1", { nome: "Ana Coordenadora" }),
       membro("v1", { tipo_acesso: "vice", nome: "Beto Vice" }),
       membro("a1", { tipo_acesso: "administrador", nome: "Carla Admin" }),
-      membro("m3", { tipo_acesso: "membro", nome: "Gil Membro" }),  // não é coordenação
+      membro("aux", { tipo_acesso: "auxiliar" }),                 // não é coordenação
       membro("m1", { tipo_acesso: "membro", nome: "Davi Membro" }), // solicitante
       membro("m2", { tipo_acesso: "membro", nome: "Eva Voluntária" }),
       membro("c-inativo", { ativo: false }),
@@ -506,67 +501,4 @@ Deno.test("CW-22 erro ao buscar a coordenação → resumo.erro e fallback erro_
   assertEquals(prov.enviados.length, 0);
   assertEquals((db.tables.whatsapp_sends as Row[]).length, 0);
   assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, "5521977776666").motivo, "erro_central");
-});
-
-// ── CW-23 a CW-25: auxiliares e logins de responsável (user_roles) ───────────
-
-function cenarioPapeis() {
-  const db = cenario();
-  const ms = db.tables.membros as Row[];
-  ms.push(membro("aux", { tipo_acesso: "auxiliar", nome: "Hugo Auxiliar" }));
-  ms.push(membro("resp", { tipo_acesso: "membro", nome: "Iara Responsável", auth_user_id: "u-resp" }));
-  ms.push(membro("adm-p", { tipo_acesso: "membro", nome: "João AdminParoquial", auth_user_id: "u-admp" }));
-  ms.push(membro("dupla", { tipo_acesso: "coordenador", nome: "Kátia Dupla", auth_user_id: "u-dupla" }));
-  ms.push(membro("outra-p", { tipo_acesso: "membro", nome: "Lia", auth_user_id: "u-outra" }));
-  ms.push(membro("servidor", { tipo_acesso: "membro", nome: "Max", auth_user_id: "u-serv" }));
-  ms.push(membro("resp-inativo", { tipo_acesso: "membro", ativo: false, auth_user_id: "u-inat" }));
-  db.tables.user_roles = [
-    { user_id: "u-resp",  paroquia_id: P,  role: "coordenador" },
-    { user_id: "u-admp",  paroquia_id: P,  role: "admin_paroquial" },
-    { user_id: "u-dupla", paroquia_id: P,  role: "coordenador" },      // também tem ficha de coordenador
-    { user_id: "u-outra", paroquia_id: P2, role: "coordenador" },      // papel em outra paróquia
-    { user_id: "u-serv",  paroquia_id: P,  role: "servidor" },         // papel sem poder de coordenação
-    { user_id: "u-lider", paroquia_id: P,  role: "lider" },
-    { user_id: "u-inat",  paroquia_id: P,  role: "coordenador" },      // ficha inativa
-    { user_id: "u-sem-ficha", paroquia_id: P, role: "super_admin" },  // login sem ficha
-  ];
-  return db;
-}
-
-Deno.test("CW-23 auxiliar e ficha ligada a papel de responsável recebem; sem duplicar", async () => {
-  const db = cenarioPapeis();
-  const prov = new FakeProvider();
-  const r = await notificarCoordenacaoWhatsApp(db, prov, {
-    paroquiaId: P, eventoTipo: "coord_nova_substituicao", eventoRefId: SUB, contexto: ctxSub,
-  });
-  assertEquals(
-    r.resultados.map((x) => x.membro_id).sort(),
-    ["a1", "adm-p", "aux", "c1", "dupla", "resp", "v1"],
-  );
-  assertEquals([r.enviados, r.falhas], [7, 0]);
-  // "dupla" (ficha de coordenador + papel) recebeu uma vez só
-  const sends = db.tables.whatsapp_sends as Row[];
-  assertEquals(sends.filter((x) => x.membro_id === "dupla").length, 1);
-  assertEquals(prov.enviados.length, 7);
-});
-
-Deno.test("CW-24 login de responsável sem ficha não gera envio nem registro", async () => {
-  const db = cenario();
-  db.tables.user_roles = [{ user_id: "u-sem-ficha", paroquia_id: P, role: "super_admin" }];
-  const r = await notificarCoordenacaoWhatsApp(db, new FakeProvider(), {
-    paroquiaId: P, eventoTipo: "coord_nova_substituicao", eventoRefId: SUB, contexto: ctxSub,
-  });
-  assertEquals(r.resultados.map((x) => x.membro_id).sort(), ["a1", "c1", "v1"]);
-  assert((db.tables.whatsapp_sends as Row[]).every((x) => typeof x.membro_id === "string"));
-});
-
-Deno.test("CW-25 erro ao ler user_roles → erro_consulta_coordenacao, nada é enviado", async () => {
-  const base = cenarioPapeis();
-  const prov = new FakeProvider();
-  const r = await notificarCoordenacaoWhatsApp(fakeDb(base.tables, ["user_roles"]), prov, {
-    paroquiaId: P, eventoTipo: "coord_nova_substituicao", eventoRefId: SUB, contexto: ctxSub,
-  });
-  assertEquals(r.erro, "erro_consulta_coordenacao");
-  assertEquals(prov.enviados.length, 0);
-  assertEquals((base.tables.whatsapp_sends as Row[]).length, 0);
 });
