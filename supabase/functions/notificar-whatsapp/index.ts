@@ -34,7 +34,7 @@ import {
   type EstadoCentral,
   notificarCoordenacaoWhatsApp,
 } from "../_shared/coord-whatsapp.ts";
-import { isEventoCoordenacao, resolverEvento } from "./eventos.ts";
+import { isEventoCoordenacao, montarPushCoordenacao, resolverEvento } from "./eventos.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -143,7 +143,10 @@ Deno.serve(async (req) => {
     if (!evento) return json({ ok: false, error: "Missing field: evento" }, 400);
 
     // Evento especial: push de teste para um usuário específico (sem WhatsApp)
-    if (evento === "teste_push" && dados.user_id && paroquia_id) {
+    // Push de teste só para o PRÓPRIO usuário logado (dados.user_id só vale
+    // em chamada interna com service_role).
+    const alvoTeste = callerUserId ?? (isServiceRole ? dados.user_id : undefined);
+    if (evento === "teste_push" && alvoTeste && paroquia_id) {
       try {
         const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
         const admin = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -157,7 +160,7 @@ Deno.serve(async (req) => {
               "x-push-secret": cfg.val,
             },
             body: JSON.stringify({
-              user_ids: [dados.user_id],
+              user_ids: [alvoTeste],
               title: "🔔 Notificações ativas!",
               body: "Lumen Pastoral está enviando alertas para este dispositivo.",
               url: "/painel",
@@ -172,11 +175,13 @@ Deno.serve(async (req) => {
     let estado: EstadoCentral = { tipo: "nao_usado" };
     let central: ResumoCentral | null = null;
     let mensagemFallback: string | null = null;
+    let contextoBanco: Record<string, unknown> | null = null;
     if (isEventoCoordenacao(evento) && ref_id) {
       const r = await enviarCentral(evento, ref_id, callerUserId);
       estado = r.estado;
       central = r.publico;
       mensagemFallback = r.mensagemFallback;
+      contextoBanco = r.contexto;
       // paróquia confirmada pelo banco — usada também no push abaixo
       if (r.paroquiaId) paroquia_id = r.paroquiaId;
     }
@@ -211,8 +216,13 @@ Deno.serve(async (req) => {
 
     // Push para coordenação — apenas para eventos sem push via trigger do banco
     // (nova_substituicao e novo_voluntario já têm push na migration 161)
-    const EVENTOS_COM_PUSH = ["recusa_escala", "membro_pendente"];
-    if (EVENTOS_COM_PUSH.includes(evento) && paroquia_id) {
+    // Texto e paróquia vêm do BANCO (evento resolvido por ref_id). Sem evento
+    // resolvido — chamada sem ref_id, recusada ou com erro de banco — não há
+    // push: o texto enviado pelo navegador nunca chega à coordenação.
+    const push = contextoBanco && isEventoCoordenacao(evento)
+      ? montarPushCoordenacao(evento, contextoBanco)
+      : null;
+    if (push && paroquia_id) {
       try {
         const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
         const serviceKey  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -240,14 +250,6 @@ Deno.serve(async (req) => {
 
           const pushSecret = cfg?.val;
           if (pushSecret) {
-            const pushTitle = evento === "recusa_escala"
-              ? `🚫 ${dados.membro ?? "Membro"} recusou a escala`
-              : `👥 Novo membro aguardando aprovação`;
-            const pushBody = evento === "recusa_escala"
-              ? `${dados.escala ?? ""} · ${dados.ministerio ?? ""}`
-              : `${dados.nome ?? ""} · ${dados.paroquia ?? ""}`;
-            const pushUrl = evento === "recusa_escala" ? "/substituicoes" : "/membros";
-
             await fetch(`${supabaseUrl}/functions/v1/send-push`, {
               method: "POST",
               headers: {
@@ -255,7 +257,7 @@ Deno.serve(async (req) => {
                 "Authorization": `Bearer ${Deno.env.get("SUPABASE_ANON_KEY") ?? ""}`,
                 "x-push-secret": pushSecret,
               },
-              body: JSON.stringify({ user_ids: userIds, title: pushTitle, body: pushBody, url: pushUrl }),
+              body: JSON.stringify({ user_ids: userIds, title: push.title, body: push.body, url: push.url }),
             });
           }
         }
@@ -264,7 +266,10 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: ok || centralOk, evento, central, callmebot, fallback: decisao.motivo });
+    // Detalhes ficam só no log do servidor; o navegador recebe apenas ok/evento
+    // (nenhum total, id ou motivo sobre a coordenação).
+    console.log(`[notificar-whatsapp] ${evento}: central=${JSON.stringify(central)} callmebot=${callmebot} fallback=${decisao.motivo}`);
+    return json({ ok: ok || centralOk, evento });
 
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
@@ -281,6 +286,8 @@ type ResultadoCentral = {
   /** Resumo devolvido ao navegador — sem ids, telefones ou motivos individuais. */
   publico: ResumoCentral;
   paroquiaId: string | null;
+  /** Contexto lido do banco (null se o evento não foi resolvido). */
+  contexto: Record<string, unknown> | null;
   /** Texto do banco para o fallback CallMeBot (null se o evento não foi resolvido). */
   mensagemFallback: string | null;
 };
@@ -291,7 +298,7 @@ async function enviarCentral(
   callerUserId: string | null,
 ): Promise<ResultadoCentral> {
   const falhaInfra = (erro: string): ResultadoCentral =>
-    ({ estado: { tipo: "erro_infra" }, publico: { erro }, paroquiaId: null, mensagemFallback: null });
+    ({ estado: { tipo: "erro_infra" }, publico: { erro }, paroquiaId: null, contexto: null, mensagemFallback: null });
 
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
@@ -315,7 +322,7 @@ async function enviarCentral(
   if ("erro" in ev) {
     console.warn(`[notificar-whatsapp] ${evento} ${refId}: ${ev.erro}${ev.detalhe ? ` (${ev.detalhe})` : ""}`);
     if (ev.status >= 500) return falhaInfra(ev.erro);
-    return { estado: { tipo: "recusado" }, publico: { erro: ev.erro }, paroquiaId: null, mensagemFallback: null };
+    return { estado: { tipo: "recusado" }, publico: { erro: ev.erro }, paroquiaId: null, contexto: null, mensagemFallback: null };
   }
 
   let mensagemFallback: string | null = null;
@@ -329,7 +336,7 @@ async function enviarCentral(
     assertProviderConfigured(Deno.env.get);
   } catch (err) {
     console.error("[notificar-whatsapp] Provider central não configurado:", String(err));
-    return { ...falhaInfra("provider_nao_configurado"), paroquiaId: ev.paroquiaId, mensagemFallback };
+    return { ...falhaInfra("provider_nao_configurado"), paroquiaId: ev.paroquiaId, contexto: ev.contexto, mensagemFallback };
   }
 
   const resumo = await notificarCoordenacaoWhatsApp(db, createProvider(), {
@@ -350,6 +357,7 @@ async function enviarCentral(
       ? { erro: resumo.erro }
       : { destinatarios: resumo.destinatarios, enviados: resumo.enviados, pulados: resumo.pulados, falhas: resumo.falhas },
     paroquiaId: ev.paroquiaId,
+    contexto: ev.contexto,
     mensagemFallback,
   };
 }

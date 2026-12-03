@@ -269,3 +269,29 @@ async function nomeParoquia(db: SupabaseClient, id: string): Promise<string> {
     .maybeSingle()) as { nome: string | null } | null;
   return texto(p?.nome) ?? incompleto("paroquia.nome");
 }
+
+/**
+ * Push à coordenação (só recusa_escala e membro_pendente — os demais já têm
+ * push pelos triggers da migration 161). Texto montado com dados do banco.
+ */
+export function montarPushCoordenacao(
+  evento: EventoCoordenacao,
+  ctx: Record<string, unknown>,
+): { title: string; body: string; url: string } | null {
+  const t = (k: string) => (typeof ctx[k] === "string" ? (ctx[k] as string) : "");
+  if (evento === "recusa_escala") {
+    return {
+      title: `🚫 ${t("nome_membro")} recusou a escala`,
+      body:  `${t("escala")} · ${t("ministerio")}`,
+      url:   "/substituicoes",
+    };
+  }
+  if (evento === "membro_pendente") {
+    return {
+      title: "👥 Novo membro aguardando aprovação",
+      body:  `${t("nome_membro")} · ${t("paroquia_nome")}`,
+      url:   "/membros",
+    };
+  }
+  return null;
+}

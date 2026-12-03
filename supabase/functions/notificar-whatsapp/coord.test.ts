@@ -22,6 +22,7 @@
 //   CW-20 eventos.ts: estado da substituição/membro validado por tipo de evento
 //   CW-21 eventos.ts: isolamento por paróquia (solicitante/escala de outra paróquia)
 //   CW-22 erro ao buscar a coordenação → resumo.erro e fallback por erro_central
+//   CW-26 push à coordenação montado só com dados do banco (recusa / membro novo)
 
 import { assert, assertEquals, assertMatch } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
@@ -34,7 +35,7 @@ import {
 } from "../_shared/coord-whatsapp.ts";
 import { renderMensagem, validatePayload } from "../_shared/whatsapp-contracts.ts";
 import type { IWhatsAppProvider, SendResult } from "../_shared/whatsapp-provider.ts";
-import { resolverEvento } from "./eventos.ts";
+import { montarPushCoordenacao, resolverEvento } from "./eventos.ts";
 
 // ── Banco falso (subconjunto do PostgREST usado pelo código) ─────────────────
 
@@ -501,4 +502,28 @@ Deno.test("CW-22 erro ao buscar a coordenação → resumo.erro e fallback erro_
   assertEquals(prov.enviados.length, 0);
   assertEquals((db.tables.whatsapp_sends as Row[]).length, 0);
   assertEquals(decidirFallbackCallMeBot({ tipo: "executado", resumo: r }, "5521977776666").motivo, "erro_central");
+});
+
+Deno.test("CW-26 push à coordenação montado só com dados do banco", async () => {
+  const db = cenario();
+  const rec = await resolverEvento(db, "recusa_escala", SUB, ["m1"], APP);
+  assert(!("erro" in rec));
+  assertEquals(montarPushCoordenacao("recusa_escala", rec.contexto), {
+    title: "🚫 Davi Membro recusou a escala",
+    body:  "Missa de Natal · Leitor",
+    url:   "/substituicoes",
+  });
+  const NOVO = "88888888-8888-4888-8888-888888888888";
+  (db.tables.membros as Row[]).push(membro(NOVO, { tipo_acesso: "membro", nome: "Fábio Novo" }));
+  const mp = await resolverEvento(db, "membro_pendente", NOVO, [NOVO], APP);
+  assert(!("erro" in mp));
+  assertEquals(montarPushCoordenacao("membro_pendente", mp.contexto), {
+    title: "👥 Novo membro aguardando aprovação",
+    body:  "Fábio Novo · Paróquia São José",
+    url:   "/membros",
+  });
+  // eventos que já têm push pelo banco (migration 161) não geram push aqui
+  const ns = await resolverEvento(db, "nova_substituicao", SUB, ["m1"], APP);
+  assert(!("erro" in ns));
+  assertEquals(montarPushCoordenacao("nova_substituicao", ns.contexto), null);
 });
