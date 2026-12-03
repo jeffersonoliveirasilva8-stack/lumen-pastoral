@@ -49,6 +49,12 @@ export const EVENTO_TIPOS = [
   "aviso_pastoral",
   "boas_vindas",           // primeiro opt-in do membro
   "escalas_consolidadas",  // lista completa de escalas futuras (disparo administrativo)
+  // Avisos à coordenação (coordenador, vice e administrador da paróquia).
+  // Substituem o envio via CallMeBot de notificar-whatsapp — ver coord-whatsapp.ts.
+  "coord_nova_substituicao",  // membro abriu pedido de substituição
+  "coord_novo_voluntario",    // membro se voluntariou para uma substituição
+  "coord_membro_pendente",    // novo membro completou cadastro e aguarda aprovação
+  "coord_recusa_escala",      // membro recusou escala (solenidade)
 ] as const;
 
 export type EventoTipo = typeof EVENTO_TIPOS[number];
@@ -173,6 +179,48 @@ export type EscalasConsolidadasContext = {
   operacao_id:   string;  // UUID da operação — incluído no payload para rastreabilidade
 };
 
+// ── Contextos dos avisos à coordenação ───────────────────────────────────────
+// Montados pela notificar-whatsapp a partir do banco (nunca do texto enviado
+// pelo navegador). nome_coordenador = destinatário da mensagem.
+
+type CoordBase = {
+  nome_coordenador: string;
+  paroquia_nome:    string;
+  link_painel?:     string;
+};
+
+export type CoordNovaSubstituicaoContext = CoordBase & {
+  nome_solicitante: string;
+  escala:           string;   // título da escala/celebração
+  data_escala:      string;   // "DD/MM/YYYY"
+  hora_escala?:     string;   // "HH:MM"
+  ministerio:       string;
+  motivo?:          string;
+};
+
+export type CoordNovoVoluntarioContext = CoordBase & {
+  nome_solicitante: string;
+  nome_voluntario:  string;
+  escala:           string;
+  data_escala:      string;
+  hora_escala?:     string;
+  ministerio:       string;
+};
+
+export type CoordMembroPendenteContext = CoordBase & {
+  nome_membro:  string;
+  email?:       string;
+};
+
+export type CoordRecusaEscalaContext = CoordBase & {
+  nome_membro:  string;
+  escala:       string;
+  data_escala:  string;
+  hora_escala?: string;
+  ministerio:   string;
+  motivo?:      string;
+};
+
 // Union discriminada — usada internamente no renderer de templates
 export type TemplateContext =
   | EscalaPublicadaContext
@@ -185,7 +233,11 @@ export type TemplateContext =
   | LembreteEscalaContext
   | AvisoPastoralContext
   | BoasVindasContext
-  | EscalasConsolidadasContext;
+  | EscalasConsolidadasContext
+  | CoordNovaSubstituicaoContext
+  | CoordNovoVoluntarioContext
+  | CoordMembroPendenteContext
+  | CoordRecusaEscalaContext;
 
 // ── Renderer de mensagens ─────────────────────────────────────────────────────
 // A Edge Function chama renderMensagem(evento_tipo, context) antes de enviarWhatsApp.
@@ -340,6 +392,59 @@ export function renderMensagem(tipo: EventoTipo, ctx: TemplateContext): string {
         linhas.join("\n\n") +
         `\n\nQue o Senhor abençoe o seu serviço!` +
         `${c.link_portal ? `\n\n📱 Portal: ${c.link_portal}` : ""}`
+      );
+    }
+    case "coord_nova_substituicao": {
+      const c = ctx as CoordNovaSubstituicaoContext;
+      return (
+        `Paz e bem, ${c.nome_coordenador}! 🙏\n\n` +
+        `🔄 *Nova substituição solicitada* na ${c.paroquia_nome}\n\n` +
+        `👤 Membro: *${c.nome_solicitante}*\n` +
+        `⛪ Função: ${c.ministerio}\n` +
+        `📋 Escala: ${c.escala}\n` +
+        `📅 Data: *${c.data_escala}*${_horaLocal(c.hora_escala)}\n` +
+        `💬 Motivo: ${c.motivo || "Não informado"}\n\n` +
+        `Acesse o painel para acompanhar.` +
+        `${_link(c.link_painel)}`
+      );
+    }
+    case "coord_novo_voluntario": {
+      const c = ctx as CoordNovoVoluntarioContext;
+      return (
+        `Paz e bem, ${c.nome_coordenador}! 🙏\n\n` +
+        `🙋 *Voluntário para substituição* na ${c.paroquia_nome}\n\n` +
+        `✅ Voluntário: *${c.nome_voluntario}*\n` +
+        `👤 No lugar de: ${c.nome_solicitante}\n` +
+        `⛪ Função: ${c.ministerio}\n` +
+        `📋 Escala: ${c.escala}\n` +
+        `📅 Data: *${c.data_escala}*${_horaLocal(c.hora_escala)}\n\n` +
+        `Aguardando sua aprovação no painel.` +
+        `${_link(c.link_painel)}`
+      );
+    }
+    case "coord_membro_pendente": {
+      const c = ctx as CoordMembroPendenteContext;
+      return (
+        `Paz e bem, ${c.nome_coordenador}! 🙏\n\n` +
+        `👥 *Novo membro aguardando aprovação* na ${c.paroquia_nome}\n\n` +
+        `👤 Nome: *${c.nome_membro}*` +
+        `${c.email ? `\n📧 E-mail: ${c.email}` : ""}\n\n` +
+        `Acesse Membros para aprovar.` +
+        `${_link(c.link_painel)}`
+      );
+    }
+    case "coord_recusa_escala": {
+      const c = ctx as CoordRecusaEscalaContext;
+      return (
+        `Paz e bem, ${c.nome_coordenador}! 🙏\n\n` +
+        `🚫 *Membro recusou a escala* na ${c.paroquia_nome}\n\n` +
+        `👤 Membro: *${c.nome_membro}*\n` +
+        `⛪ Função: ${c.ministerio}\n` +
+        `📋 Escala: ${c.escala}\n` +
+        `📅 Data: *${c.data_escala}*${_horaLocal(c.hora_escala)}\n` +
+        `💬 Motivo: ${c.motivo || "Não informado"}\n\n` +
+        `Acesse o painel para gerenciar a substituição.` +
+        `${_link(c.link_painel)}`
       );
     }
     default: {

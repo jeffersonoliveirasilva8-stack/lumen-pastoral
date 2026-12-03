@@ -248,6 +248,7 @@ function CompletarCadastroPage() {
         anyDb.functions.invoke("notificar-whatsapp", {
           body: {
             evento: "membro_pendente",
+            ref_id: membro.id,
             paroquia_id: membro.paroquia_id,
             dados: {
               nome:     membro.nome    ?? "",

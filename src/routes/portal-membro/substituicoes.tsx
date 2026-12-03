@@ -149,15 +149,16 @@ function PortalMembroSubstituicoes() {
       }
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["pm-substituicoes", membro!.id] });
       toast.success("Solicitação enviada para aprovação.");
-      // Notifica coordenador via WhatsApp
+      // Notifica a coordenação via WhatsApp (fluxo central usa ref_id; dados = legado CallMeBot)
       const esc = escalasDisponiveis.find((e) => e.escala_membro_id === selectedEscala);
       if (esc) {
         anyDb.functions.invoke("notificar-whatsapp", {
           body: {
             evento: "nova_substituicao",
+            ref_id: data?.substituicao_id ?? undefined,
             dados: {
               escala:     esc.escala_titulo,
               ministerio: esc.ministerio_nome,
@@ -199,12 +200,13 @@ function PortalMembroSubstituicoes() {
     onSuccess: (_data, substituicaoId) => {
       qc.invalidateQueries({ queryKey: ["pm-substituicoes", membro!.id] });
       toast.success("Você se voluntariou! Aguardando aprovação da coordenação.");
-      // Notifica coordenador via WhatsApp
+      // Notifica a coordenação via WhatsApp (fluxo central usa ref_id; dados = legado CallMeBot)
       const subst = abertasParaVoluntariar.find((s) => s.id === substituicaoId);
       if (subst) {
         anyDb.functions.invoke("notificar-whatsapp", {
           body: {
             evento: "novo_voluntario",
+            ref_id: substituicaoId,
             dados: {
               escala:      subst.escala_titulo,
               ministerio:  subst.ministerio_nome,

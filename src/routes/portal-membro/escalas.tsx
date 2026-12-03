@@ -507,6 +507,7 @@ function PortalMembroEscalas() {
           anyDb.functions.invoke("notificar-whatsapp", {
             body: {
               evento: "recusa_escala",
+              ref_id: substId,
               paroquia_id: membro?.paroquia_id ?? "",
               dados: {
                 escala: args.escala?.titulo ?? "",
