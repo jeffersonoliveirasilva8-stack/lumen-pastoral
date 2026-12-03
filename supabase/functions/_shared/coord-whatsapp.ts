@@ -234,8 +234,8 @@ function primeiroNome(nome: string | null | undefined): string {
 }
 
 // ── Fallback CallMeBot ────────────────────────────────────────────────────────
-// Enquanto o fluxo central é validado em produção, o CallMeBot (número fixo
-// CALLMEBOT_PHONE) continua como REDE DE SEGURANÇA — não como segundo envio:
+// O CallMeBot (número fixo CALLMEBOT_PHONE) é o BACKUP PERMANENTE do fluxo
+// central (decisão do Jeff, 03/12/2026) — rede de segurança, não segundo envio:
 //
 //   - evento legado / sem ref_id ............................ envia (como antes)
 //   - erro de infraestrutura no central (banco, provider) ... envia

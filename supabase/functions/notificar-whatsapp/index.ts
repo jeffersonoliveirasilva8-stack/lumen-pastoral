@@ -15,11 +15,11 @@
 //   send-whatsapp: _pode_enviar_whatsapp → whatsapp_sends → NotificationSrvProvider
 //   (ver _shared/coord-whatsapp.ts). O conteúdo vem do banco, não de `dados`.
 //
-// Fallback (CallMeBot, número fixo CALLMEBOT_PHONE), até validar o central:
+// Backup permanente (CallMeBot, número fixo CALLMEBOT_PHONE) — decisão do Jeff, 03/12/2026:
 //   dispara só se o central não cobriu a coordenação (erro de banco/provider,
 //   nenhum destinatário, falha total ou parcial) e nunca para um número que já
 //   recebeu pelo central. Ver decidirFallbackCallMeBot em _shared/coord-whatsapp.ts.
-//   Para desligar: secret COORD_WHATSAPP_CALLMEBOT=off.
+//   Fica ativo por padrão; COORD_WHATSAPP_CALLMEBOT=off só em emergência.
 //   Eventos só-legado: "substituicao_aprovada", "teste", e chamadas sem ref_id
 //   (versões antigas do app em cache).
 //
@@ -186,7 +186,7 @@ Deno.serve(async (req) => {
       if (r.paroquiaId) paroquia_id = r.paroquiaId;
     }
 
-    // ── 2. Fallback CallMeBot (até validar o fluxo central em produção) ──────
+    // ── 2. Backup CallMeBot (permanente, só quando o central não entrega) ────
     //    Só dispara quando o central não cobriu a coordenação, e nunca para um
     //    número que já recebeu pelo central (ver decidirFallbackCallMeBot).
     const phone  = Deno.env.get("CALLMEBOT_PHONE");
