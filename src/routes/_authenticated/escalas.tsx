@@ -72,6 +72,7 @@ export const Route = createFileRoute("/_authenticated/escalas")({
 
 import { nomeExibicao } from "@/lib/nome";
 import { buscarTodasPaginas } from "@/lib/supabase-paginacao";
+import { garantirAtribuicoesValidas } from "@/biblioteca/validacao-atribuicao";
 import { buscarDecisoesPresenca } from "@/biblioteca/fase6c-geracao";
 import { AssistenteGeracaoEscalas } from "@/components/escalas/assistente-geracao";
 import { EscalaPreviewPanel } from "@/components/escalas/escala-preview-panel";
@@ -806,6 +807,19 @@ function EscalasPage() {
       };
       const anyDb = supabase as any;
       if (editId) {
+        // Mudou data, horário ou "ignorar indisponibilidades": quem já está escalado precisa
+        // continuar válido na nova situação (suspensão, indisponibilidade, dias seguidos…).
+        const anterior = escalas.find((e) => e.id === editId);
+        const mudouContexto = !anterior
+          || anterior.data !== payload.data
+          || (anterior.hora_inicio ?? "").slice(0, 5) !== (payload.hora_inicio ?? "").slice(0, 5)
+          || !!anterior.ignorar_indisponibilidades !== !!payload.ignorar_indisponibilidades;
+        if (mudouContexto && profile?.paroquia_id) {
+          await garantirAtribuicoesValidas(anyDb, profile.paroquia_id, {
+            id: editId, data: payload.data, hora_inicio: payload.hora_inicio,
+            ignorar_indisponibilidades: payload.ignorar_indisponibilidades,
+          }, [], { revalidarExistentes: true });
+        }
         const { error } = await anyDb.from("escalas").update(payload).eq("id", editId);
         if (error) throw error;
         return { autoSugestoes: 0, sugestoes: [], escalaData: payload.data };
@@ -1102,12 +1116,40 @@ function EscalasPage() {
     onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
   });
 
+  async function atuacoesExigidasDaFuncao(escala: Escala, ministerioId: string): Promise<string[] | null> {
+    const dow = new Date(escala.data + "T12:00:00").getDay();
+    const hora = (escala.hora_inicio ?? "").slice(0, 5);
+    const mpIds = missasPadrao
+      .filter((mp: any) => mp.dia_semana === dow && (!hora || !mp.hora_inicio || mp.hora_inicio.slice(0, 5) === hora))
+      .map((mp: any) => mp.id as string);
+    if (mpIds.length > 0) {
+      const { data, error } = await (supabase as any).from("missa_padrao_funcoes")
+        .select("atuacoes_exigidas").in("missa_padrao_id", mpIds).eq("ministerio_id", ministerioId);
+      if (error) throw error;
+      const achada = ((data ?? []) as { atuacoes_exigidas: string[] | null }[]).find((r) => r.atuacoes_exigidas?.length);
+      if (achada) return achada.atuacoes_exigidas;
+    }
+    if (escala.tipo_missa_id) {
+      const { data, error } = await (supabase as any).from("tipo_missa_funcoes")
+        .select("atuacoes_exigidas").eq("tipo_missa_id", escala.tipo_missa_id).eq("ministerio_id", ministerioId);
+      if (error) throw error;
+      const achada = ((data ?? []) as { atuacoes_exigidas: string[] | null }[]).find((r) => r.atuacoes_exigidas?.length);
+      if (achada) return achada.atuacoes_exigidas;
+    }
+    return null;
+  }
+
   const addFuncaoMutation = useMutation({
     mutationFn: async ({ ministerio_id, quantidade }: { ministerio_id: string; quantidade: number }) => {
-      const { error } = await supabase.from("escala_funcoes").upsert({
+      // A função incluída à mão herda a atuação exigida configurada para esta celebração
+      // (Missa Padrão do mesmo dia/horário ou tipo de missa). Sem isso, "Ce. Leitores"
+      // incluída manualmente aceitaria acólito.
+      const atuacoes_exigidas = await atuacoesExigidasDaFuncao(detailEscala!, ministerio_id);
+      const { error } = await (supabase as any).from("escala_funcoes").upsert({
         escala_id: detailEscala!.id,
         ministerio_id,
         quantidade,
+        ...(atuacoes_exigidas?.length ? { atuacoes_exigidas } : {}),
       });
       if (error) throw error;
     },
@@ -1145,6 +1187,10 @@ function EscalasPage() {
         if (resultado?.ja_escalado) {
           throw new Error(`Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`);
         }
+      }
+      // Regra central com dados frescos (suspensão, atuação, indisponibilidade, "não posso", dias seguidos…)
+      if (paroquia_id && detailEscala) {
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, detailEscala, [{ membro_id, ministerio_id }]);
       }
       // upsert: se já existe linha soft-deleted (ativo=false), reativa em vez de duplicar
       const { error } = await (supabase as any).from("escala_membros").upsert({
@@ -1608,6 +1654,10 @@ function EscalasPage() {
             `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
           );
         }
+        const escalaAlvo = escalas.find((e) => e.id === escalaId) ?? (detailEscala?.id === escalaId ? detailEscala : null);
+        if (!escalaAlvo) throw new Error("Escala não encontrada para validar a substituição.");
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escalaAlvo,
+          [{ membro_id: membroId, ministerio_id: ministerioId }], { removerIds: [removeId] });
       }
       const { error: updErr } = await (supabase as any)
         .from("escala_membros")
@@ -5059,6 +5109,7 @@ function EscalaDetail({
             `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
           );
         }
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escala, [{ membro_id, ministerio_id }]);
       }
       const { error } = await (supabase as any).from("escala_membros").upsert({
         escala_id: escala.id,
@@ -5101,6 +5152,10 @@ function EscalaDetail({
     mutationFn: async (assignments: SugestaoItem[]) => {
       if (assignments.length === 0) throw new Error("Nenhuma sugestão para salvar.");
       const anyDb = supabase as any;
+      if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
+      // O rascunho regrava a escala inteira: confere as atribuições novas com dados frescos.
+      await garantirAtribuicoesValidas(anyDb, authProfile.paroquia_id, escala,
+        assignments.map((a) => ({ membro_id: a.membro_id, ministerio_id: a.ministerio_id })), { substituirTudo: true });
 
       // Optimistic locking atômico: UPDATE condicional WHERE updated_at = valor original.
       // Se 0 linhas afetadas → outro usuário salvou entre a nossa leitura e este save.
@@ -5189,6 +5244,10 @@ function EscalaDetail({
   const applySuggestionsMutation = useMutation({
     mutationFn: async ({ escalaId, assignments }: { escalaId: string; assignments: { membro_id: string; ministerio_id: string }[] }) => {
       if (assignments.length === 0) return 0;
+      if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
+      const escalaAlvo = escalaId === escala.id ? escala : null;
+      if (!escalaAlvo) throw new Error("Escala não encontrada para validar as sugestões.");
+      await garantirAtribuicoesValidas(supabase as any, authProfile.paroquia_id, escalaAlvo, assignments);
       const { data: inserted, error } = await (supabase as any).from("escala_membros").upsert(
         assignments.map((assignment) => ({
           escala_id: escalaId,

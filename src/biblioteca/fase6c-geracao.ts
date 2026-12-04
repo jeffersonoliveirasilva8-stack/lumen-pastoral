@@ -83,8 +83,11 @@ export async function buscarDecisoesPresenca(
   try {
     if (ehBuilder) {
       return await buscarTodasPaginas<DecisaoPresenca>(
-        () => (client.rpc("coord_get_elegibilidade_presenca", args) as any).order("membro_id").order("criado_em"),
-        { contexto: "Suspensões", chave: (d) => `${d.membro_id}|${d.tipo}|${d.criado_em}` },
+        // A RPC não devolve id: ordena por TODAS as colunas devolvidas, para que linhas empatadas
+        // sejam idênticas (intercambiáveis) e nenhuma decisão pule ou repita entre páginas.
+        () => (client.rpc("coord_get_elegibilidade_presenca", args) as any)
+          .order("membro_id").order("criado_em").order("tipo").order("imune_ate").order("motivo"),
+        { contexto: "Suspensões", chave: (d) => `${d.membro_id}|${d.tipo}|${d.criado_em}|${d.imune_ate ?? ""}|${d.motivo ?? ""}` },
       );
     }
     const { data, error } = await (primeira as Promise<{ data: unknown; error: { message: string } | null }>);

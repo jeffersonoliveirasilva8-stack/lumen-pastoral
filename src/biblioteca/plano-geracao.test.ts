@@ -412,3 +412,36 @@ describe("10. cobertura mínima sem violar restrições", () => {
     expect(totalVagas).toBeGreaterThanOrEqual(0);
   });
 });
+
+// ── Janela de 90 dias: escalas futuras não entram na nota ─────────────────────
+
+describe("histórico futuro (janela de +90 dias)", () => {
+  it("escalas futuras distantes não mudam nenhuma escolha (nota e equidade usam só o passado)", () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const membros = ids.map((i, k) => membro(i, { score: 20 + k * 10, sexo: k % 2 ? "F" : "M" }));
+    const vinculos = Object.fromEntries(ids.map((i) => [i, [MISSAL]]));
+    const passado: AssignmentHistoryEntry[] = [
+      { memberId: "a", ministerioId: MISSAL, date: "2026-11-20" },
+      { memberId: "b", ministerioId: MISSAL, date: "2026-11-28" },
+      { memberId: "c", ministerioId: MISSAL, date: "2026-12-01" },
+    ];
+    // Muitas escalas futuras (mês seguinte) para só alguns membros: se entrassem na nota,
+    // a ordem de escolha mudaria.
+    const futuro: AssignmentHistoryEntry[] = ["d", "e", "f"].flatMap((m) =>
+      [0, 3, 6, 9].map((n) => ({ memberId: m, ministerioId: MISSAL, date: somarDias("2027-01-10", n) })));
+    const cels = [0, 2, 4, 6, 8].map((n) => cel(`c${n}`, somarDias("2026-12-07", n), [funcao(MISSAL, 2)]));
+    const sem = rodar({ membros, vinculos, historico: passado }, cels);
+    const com = rodar({ membros, vinculos, historico: [...passado, ...futuro] }, cels);
+    expect(escalados(com.r)).toEqual(escalados(sem.r));
+    expect(com.erros).toEqual([]);
+  });
+
+  it("escala futura no dia seguinte continua bloqueando (regra obrigatória)", () => {
+    const { r } = rodar(
+      { membros: [membro("a"), membro("b")], vinculos: { a: [MISSAL], b: [MISSAL] },
+        historico: [{ memberId: "a", ministerioId: MISSAL, date: "2026-12-11" }] },
+      [cel("c", "2026-12-10", [funcao(MISSAL)])],
+    );
+    expect(escalados(r).map((x) => x.membro_id)).toEqual(["b"]);
+  });
+});
