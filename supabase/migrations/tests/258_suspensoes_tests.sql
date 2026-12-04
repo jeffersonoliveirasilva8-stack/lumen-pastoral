@@ -310,5 +310,28 @@ SELECT as_user('alvoMissal');
 SELECT chk('H9d. membro não lê o próprio histórico de suspensão', (SELECT count(*) FROM coord_listar_eventos_suspensao(i('alvoMissal'))) = 0);
 SELECT chk('H10. audit_logs continua registrando a tabela de decisões', (SELECT count(*) FROM audit_logs WHERE entidade='membro_decisoes_presenca') > 0);
 
+-- ═══ Compatibilidade: quem consegue ler decisões vigentes pela RPC de elegibilidade (RLS real) ═══
+DO $$
+DECLARE r record; n int; esperado int; u text;
+BEGIN
+  SELECT count(*) INTO esperado FROM membro_decisoes_presenca WHERE paroquia_id='aaaaaaaa-0000-0000-0000-000000000001' AND ativa AND status='aprovada';
+  PERFORM chk('C0. há decisões vigentes para comparar (>0)', esperado > 0, esperado::text);
+  FOREACH u IN ARRAY ARRAY['adminA','lider','coordLinha','comum','adminB'] LOOP
+    PERFORM as_user(u);
+    SET LOCAL ROLE authenticated;
+    SELECT count(*) INTO n FROM coord_get_elegibilidade_presenca('aaaaaaaa-0000-0000-0000-000000000001');
+    RESET ROLE;
+    PERFORM chk('C1. elegibilidade via RLS — ' || u || ' vê ' || CASE WHEN u IN ('adminA','lider','coordLinha') THEN 'todas as vigentes' ELSE 'nenhuma' END,
+      CASE WHEN u IN ('adminA','lider','coordLinha') THEN n = esperado ELSE n = 0 END, n::text || '/' || esperado::text);
+  END LOOP;
+  -- pendentes/rejeitadas/encerradas nunca aparecem para o motor
+  PERFORM as_user('adminA');
+  SET LOCAL ROLE authenticated;
+  SELECT count(*) INTO n FROM coord_get_elegibilidade_presenca('aaaaaaaa-0000-0000-0000-000000000001') e
+   WHERE e.tipo='suspensao' AND e.membro_id IN (SELECT membro_id FROM membro_decisoes_presenca WHERE status <> 'aprovada' OR NOT ativa);
+  RESET ROLE;
+  PERFORM chk('C2. motor nunca vê suspensão pendente/rejeitada/encerrada como vigente', n = 0, n::text);
+END $$;
+
 SELECT CASE WHEN ok THEN 'ok   ' ELSE 'FALHOU ' END || nome || coalesce(' [' || det || ']','') FROM tres ORDER BY n;
 SELECT CASE WHEN count(*) FILTER (WHERE NOT ok) = 0 THEN 'TODOS OS ' || count(*) || ' TESTES PASSARAM' ELSE count(*) FILTER (WHERE NOT ok) || ' FALHAS de ' || count(*) END FROM tres;

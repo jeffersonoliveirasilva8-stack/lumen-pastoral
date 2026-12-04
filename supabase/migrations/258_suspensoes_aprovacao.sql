@@ -233,6 +233,10 @@ REVOKE ALL ON FUNCTION public._suspensao_avaliar_criterio(UUID, UUID) FROM PUBLI
 -- inteira é desfeita (nenhum EXCEPTION engole o erro). UPDATE, DELETE e TRUNCATE são
 -- barrados por trigger e por privilégios. Sem FKs de propósito: o histórico sobrevive
 -- mesmo que o membro/decisão seja removido por outro caminho.
+-- LIMITE CONHECIDO: a imutabilidade vale para qualquer cliente e para a aplicação (gatilho +
+-- privilégios + RLS). Um superusuário/dono do banco ainda pode desabilitar o gatilho
+-- (ALTER TABLE ... DISABLE TRIGGER) ou alterar privilégios; isso não é impedível por SQL, mas
+-- deixa rastro em log do Postgres. Não tratar como garantia absoluta.
 
 CREATE TABLE IF NOT EXISTS public.membro_suspensao_eventos (
   id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
