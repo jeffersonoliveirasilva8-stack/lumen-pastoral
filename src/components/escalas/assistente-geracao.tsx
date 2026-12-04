@@ -9,14 +9,22 @@ import { ptBR } from "date-fns/locale";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  generateEscalaWithAlertas,
   buildOportunidadesMap,
   type AssignmentHistoryEntry,
   type FuncaoRestricao,
-  type OportunidadesMembro,
 } from "@/lib/escala-engine";
 import { supabaseErrorMessage } from "@/lib/supabase-error";
-import { resolverElegibilidadeFase6c } from "@/biblioteca/fase6c-geracao";
+import { resolverElegibilidadeFase6c, buscarDecisoesPresenca } from "@/biblioteca/fase6c-geracao";
+import { filtrarElegiveis, type DecisaoPresenca } from "@/biblioteca/elegibilidade-presenca";
+import {
+  computarPlano as computarPlanoPuro,
+  type CelebracaoPreview as CelebracaoPreviewPlano,
+  type FuncaoCelebracao as FuncaoCelebracaoPlano,
+  type FuncaoVagaDetalhe as FuncaoVagaDetalhePlano,
+  type MembroCobertura as MembroCoberturaPlano,
+  type PlanoCelebracao as PlanoCelebracaoPlano,
+  type SimulacaoResultado as SimulacaoResultadoPlano,
+} from "@/biblioteca/plano-geracao";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,7 +56,7 @@ type Membro = {
   restricoes_dia_semana: number[];
   sexo: "M" | "F" | null;
   prioridade_escala: string;
-  /** Suspenso pela regra de presença (FASE 6C): só é escalado em último recurso. */
+  /** Suspenso pela regra de presença (FASE 6C): nunca é escalado. */
   suspenso?: boolean;
 };
 
@@ -71,30 +79,9 @@ type IndispRow = {
   tipo: string; data_fim: string | null; cancelada: boolean; motivo: string | null;
 };
 
-type FuncaoCelebracao = {
-  ministerio_id: string;
-  ministerio_nome: string;
-  ministerio_cor: string;
-  quantidade: number;
-  atuacoes_exigidas?: string[] | null;
-};
+type FuncaoCelebracao = FuncaoCelebracaoPlano;
 
-export type CelebracaoPreview = {
-  _id: string;
-  titulo: string;
-  data: string;
-  hora_inicio: string | null;
-  local: string | null;
-  tipo: string;
-  tipo_missa_id: string | null;
-  solene: boolean;
-  tem_adoracao: boolean;
-  tem_bispo: boolean;
-  missaPadraoId: string;
-  funcoes: FuncaoCelebracao[];
-  /** true = evento pontual; restrições semanais de dia da semana não se aplicam */
-  esporadico?: boolean;
-};
+export type CelebracaoPreview = CelebracaoPreviewPlano;
 
 type MotivoConflito =
   | "sem_vinculo"
@@ -126,55 +113,13 @@ type ConflitoPotencial = {
   detalhe?: string;
 };
 
-type FuncaoVagaDetalhe = {
-  celebracao: string;
-  data: string;
-  ministerio_nome: string;
-  solicitados: number;
-  alocados: number;
-  motivo?: string;
-};
+type FuncaoVagaDetalhe = FuncaoVagaDetalhePlano;
 
-type MembroCobertura = {
-  id: string;
-  nome: string;
-  escalas: number;
-  oportunidades: number;
-  taxa: number;
-  /** Por que o membro ficou sem escala (apenas quando escalas=0) */
-  motivo_sem_escala?: string;
-};
+type MembroCobertura = MembroCoberturaPlano;
 
-type PlanoCelebracao = {
-  cel: CelebracaoPreview;
-  alocacoes: { membro_id: string; ministerio_id: string }[];
-  funcoesVagas: FuncaoVagaDetalhe[];
-  semFuncoes: boolean;
-  alertas: string[];
-  indispEfetivas: IndispMin[];
-};
+type PlanoCelebracao = PlanoCelebracaoPlano;
 
-type SimulacaoResultado = {
-  plano: PlanoCelebracao[];
-  sumario: {
-    totalCelebracoes: number;
-    celebracoesCompletas: number;
-    celebracoesIncompletas: number;
-    celebracoesSemFuncoes: number;
-    totalFuncoes: number;
-    funcoesPreenchidas: number;
-    funcoesVagas: number;
-    membrosEscalados: number;
-    /** Membros com oportunidades reais mas que ainda ficaram com 0 escalas */
-    membrosElegiveisSemEscala: MembroCobertura[];
-    /** Membros sem nenhuma oportunidade válida no período (verdadeiramente inelegíveis) */
-    membrosInelegiveis: MembroCobertura[];
-    distribuicao: { id: string; nome: string; count: number; oportunidades: number; taxa: number; grupo?: "acolito" | "cerimonario" | null }[];
-    alertas: string[];
-    /** true = S2 usou equidade real (RPC ok); false = usou fallback por recência */
-    s2Ativo: boolean;
-  };
-};
+type SimulacaoResultado = SimulacaoResultadoPlano;
 
 type Relatorio = {
   criadas: number;
@@ -216,6 +161,8 @@ export type AssistenteGeracaoProps = {
   incompatibilidades: { membro_a_id: string; membro_b_id: string }[];
   /** Membros preferenciais por função em solenidades */
   preferenciaisSolene: { ministerio_id: string; membro_id: string }[];
+  /** Algum dado obrigatório do motor não carregou: simulação e geração ficam bloqueadas. */
+  erroDadosMotor?: string | null;
   onSuccess: () => void;
 };
 
@@ -483,7 +430,7 @@ export function AssistenteGeracaoEscalas({
   membroMinisterios, membroAtuacoes, assignmentHistory,
   indisponibilidades, funcaoRestricoes, membroMissaRestricoes,
   incompatibilidades, preferenciaisSolene,
-  paroquiaConfig, onSuccess,
+  paroquiaConfig, onSuccess, erroDadosMotor,
 }: AssistenteGeracaoProps) {
 
   const [passo, setPasso] = useState(1);
@@ -818,529 +765,45 @@ export function AssistenteGeracaoEscalas({
     setPasso(4);
   }
 
-  // ── Motor unificado V3: constrói plano sem gravar no banco ──────────────────
-  async function computarPlano(membrosFrecos?: Membro[]): Promise<SimulacaoResultado> {
-    // FASE 6C: usa lista filtrada quando fornecida (gerarMutation sempre passa membros frescos)
-    const membrosEfetivos = membrosFrecos ?? membros;
-    const regras = (paroquiaConfig?.regras_escala ?? {}) as Record<string, unknown>;
-    const engineConfig = {
-      usa_tochas:                paroquiaConfig?.usa_tochas ?? false,
-      limite_semanal:            regras.limite_semanal           as number  | undefined,
-      limite_mensal:             regras.limite_mensal            as number  | undefined,
-      impedir_repeticao_seguida: (regras.impedir_repeticao_consecutiva as boolean | undefined) ?? false,
-      intervalo_minimo_dias:     regras.intervalo_minimo_dias    as number  | undefined,
-      distribuicao_masc_pct:     regras.distribuicao_masc_pct   as number  | undefined,
-      variedade_ministerio:      (regras.variedade_ministerio    as boolean | undefined) ?? false,
-      prioridade_bonus_alto:     regras.prioridade_bonus_alto    as number  | undefined,
-      prioridade_bonus_medio:    regras.prioridade_bonus_medio   as number  | undefined,
-      bonus_preferencial_solene: regras.bonus_preferencial_solene as number | undefined,
-    };
-
-    // Acumula histórico de alocações desta rodada (impede conflitos no mesmo dia)
-    const batchHistory: AssignmentHistoryEntry[] = [];
-
-    // Pré-calcula oportunidades elegíveis por membro no mês inteiro
-    const membroOportunidades = new Map<string, number>();
-    const membroPara: Record<string, string[]> = {};
-    for (const [minId, mids] of Object.entries(membroMinisterios)) {
-      for (const mid of mids) {
-        if (!membroPara[mid]) membroPara[mid] = [];
-        membroPara[mid].push(minId);
-      }
-    }
-    for (const cel of preVisualizacao) {
-      const diaSemana = new Date(cel.data + "T12:00:00").getDay();
-      // Inclui restrições de missa específica (igual ao cálculo feito no loop principal)
-      const missaCel = missasPadrao.find((mp) => mp.id === cel.missaPadraoId);
-      const restDiaCel = cel.esporadico
-        ? missasPadrao
-            .filter((mp) => mp.recorrencia?.tipo !== "esporadico" && mp.dia_semana === diaSemana)
-            .flatMap((mp) => (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: cel.data })))
-        : (missaCel ? (membroMissaRestricoes[missaCel.id] ?? []) : [])
-            .map((mid) => ({ membro_id: mid, data: cel.data }));
-      const indispCel = [...indisponibilidades, ...restDiaCel];
-      for (const m of membrosEfetivos) {
-        // restricoes_dia_semana é penalidade SUAVE no motor (–20 pts), não exclusão.
-        // Manter como hard aqui impedia membros com restrição em todos os dias do mês
-        // de receber oportunidades, bloqueando a cobertura mínima.
-        if (membroEstaBloqueado(m.id, cel.data, indispCel, cel.hora_inicio)) continue;
-        const temVinculo = cel.funcoes.some((f) => membroPara[m.id]?.includes(f.ministerio_id));
-        if (!temVinculo) continue;
-        membroOportunidades.set(m.id, (membroOportunidades.get(m.id) ?? 0) + 1);
-      }
-    }
-
-    // ── S2: busca oportunidades históricas via RPC (uma vez por ministerio_id) ──
-    // oportunidadesMap é passado ao motor para ativar o S2 real (40% do score COMUM).
-    // A cada celebração processada, ajustamos o mapa com dois deltas independentes:
-    //   • batchOportunidades: membros elegíveis ganham +1 oportunidade (op++)
-    //   • batchHistory:       membros alocados ganham +1 escala recebida (er++)
-    // Isso garante que S2(A) = (1 - (er+batchEr)/(op+batchOp)) seja monotonicamente
-    // decrescente para alocados e levemente crescente para elegíveis não alocados.
+  // ── Plano (lógica pura em @/biblioteca/plano-geracao) ──────────────────────
+  // membrosFrescos: lista recém-resolvida (suspensos marcados). Nunca a lista em cache.
+  async function montarPlano(membrosFrescos: Membro[]): Promise<SimulacaoResultado> {
+    if (erroDadosMotor) throw new Error(erroDadosMotor);
     const ministerioIdsLote = [...new Set(preVisualizacao.flatMap((c) => c.funcoes.map((f) => f.ministerio_id)))];
     const oportunidadesMapBase = await buildOportunidadesMap(supabase as any, paroquiaId, ministerioIdsLote);
-    const s2Ativo = oportunidadesMapBase !== undefined;
+    return computarPlanoPuro({
+      membros:               membrosFrescos,
+      membroMinisterios,
+      membroAtuacoes,
+      assignmentHistory,
+      indisponibilidades,
+      funcaoRestricoes,
+      membroMissaRestricoes,
+      incompatibilidades,
+      preferenciaisSolene,
+      missasPadrao,
+      regrasEscala:          paroquiaConfig?.regras_escala,
+      usaTochas:             paroquiaConfig?.usa_tochas ?? false,
+      oportunidadesMapBase,
+      atuacaoAcolitoId:      ATUACAO_ACOLITO_ID,
+      atuacaoCerimoniarioId: ATUACAO_CERIMONARIO_ID,
+    }, preVisualizacao);
+  }
 
-    // batchOportunidades acumula oportunidades geradas pelas celebrações já processadas
-    // neste lote (para ajuste intra-lote sem re-chamar a RPC).
-    // Chave: membro_id → (ministerio_id → count)
-    const batchOportunidades = new Map<string, Map<string, number>>();
-
-    // Estrutura local para rastrear alocações do lote com celebracaoId (cel._id).
-    // AssignmentHistoryEntry usa apenas `date`, que é insuficiente quando há duas
-    // celebrações distintas no mesmo dia — cel._id é o identificador único correto.
-    type BatchErEntry = { memberId: string; ministerioId: string; celebracaoId: string };
-    const batchErHistory: BatchErEntry[] = [];
-
-    // Registra, para cada celebração já processada, quais membros tinham oportunidade
-    // em cada ministerio_id — alinhado com os critérios 1–4 da RPC (migration 162).
-    function registrarOportunidadesBatch(
-      celFuncoes: FuncaoCelebracao[],
-      celData: string,
-      indispCel: IndispRow[],
-      celHoraInicio?: string | null,
-    ) {
-      // Agrupa funções por ministerio_id para verificar atuacoes_exigidas por grupo
-      const funcoesPorMin = new Map<string, FuncaoCelebracao[]>();
-      for (const f of celFuncoes) {
-        if (!funcoesPorMin.has(f.ministerio_id)) funcoesPorMin.set(f.ministerio_id, []);
-        funcoesPorMin.get(f.ministerio_id)!.push(f);
-      }
-
-      // Critério 3b (RPC linha 126): restricoes_dia_semana é exclusão hard.
-      // Calculado uma vez por celebração (não muda por membro).
-      const diaSemana = new Date(celData + "T12:00:00").getDay();
-
-      for (const m of membrosEfetivos) {
-        // Critério 3: indisponibilidade / restrição de missa
-        if (membroEstaBloqueado(m.id, celData, indispCel, celHoraInicio)) continue;
-
-        // Critério 3b: restricoes_dia_semana — hard exclusion (alinha com RPC)
-        if (m.restricoes_dia_semana?.includes(diaSemana)) continue;
-
-        for (const [ministerioId, funcoes] of funcoesPorMin) {
-          // Critério 1: vínculo ministerial
-          if (!membroPara[m.id]?.includes(ministerioId)) continue;
-
-          // Critério 2: sem funcao_nao_pode
-          if (funcaoRestricoes.some(
-            (r) => r.membro_id === m.id && r.ministerio_id === ministerioId && r.tipo === "nao_pode"
-          )) continue;
-
-          // Critério 4: atuacoes_exigidas — elegível para ao menos uma função-slot
-          const mAtuacoes = membroAtuacoes[m.id] ?? [];
-          const temFuncaoElegivel = funcoes.some((f) =>
-            !f.atuacoes_exigidas?.length ||
-            mAtuacoes.some((a) => f.atuacoes_exigidas!.includes(a))
-          );
-          if (!temFuncaoElegivel) continue;
-
-          if (!batchOportunidades.has(m.id)) batchOportunidades.set(m.id, new Map());
-          const minMap = batchOportunidades.get(m.id)!;
-          minMap.set(ministerioId, (minMap.get(ministerioId) ?? 0) + 1);
-        }
-      }
-    }
-
-    const plano: PlanoCelebracao[] = [];
-    const todosAlertasGlobais: string[] = [];
-
-    for (const cel of preVisualizacao) {
-      // Celebração sem funções configuradas → erro explícito, não silencioso
-      if (cel.funcoes.length === 0) {
-        plano.push({
-          cel,
-          alocacoes:      [],
-          funcoesVagas:   [],
-          semFuncoes:     true,
-          alertas:        ["Missa sem funções configuradas. Configure as funções antes de gerar."],
-          indispEfetivas: indisponibilidades,
-        });
-        continue;
-      }
-
-      if (membrosEfetivos.length === 0) {
-        plano.push({ cel, alocacoes: [], funcoesVagas: [], semFuncoes: false, alertas: ["Nenhum membro ativo."], indispEfetivas: indisponibilidades });
-        continue;
-      }
-
-      const missa = missasPadrao.find((m) => m.id === cel.missaPadraoId);
-      const diaSemana = new Date(cel.data + "T12:00:00").getDay();
-
-      // Restrições de indisponibilidade por missa padrão (esporádicos derivam do dia da semana)
-      const restDiaEsporadico = cel.esporadico
-        ? missasPadrao
-            .filter((mp) => mp.recorrencia?.tipo !== "esporadico" && mp.dia_semana === diaSemana)
-            .flatMap((mp) => (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: cel.data })))
-        : [];
-      const missaRestricaoIndisp = (missa ? (membroMissaRestricoes[missa.id] ?? []) : [])
-        .map((mid) => ({ membro_id: mid, data: cel.data }));
-      const indispParaGeracao = cel.esporadico
-        ? [...indisponibilidades, ...restDiaEsporadico]
-        : [...indisponibilidades, ...missaRestricaoIndisp];
-      // indispParaOportunidades omite membro_missa_restricoes para alinhar com a RPC,
-      // que não verifica essa tabela ao calcular oportunidades históricas.
-      // O motor continua usando indispParaGeracao (com missaRestricaoIndisp) para bloqueio real.
-      const indispParaOportunidades: IndispRow[] = indisponibilidades as IndispRow[];
-
-      const membrosComAtuacoes = membrosEfetivos.map((m) => ({ ...m, atuacao_ids: membroAtuacoes[m.id] ?? [] }));
-
-      // Ordena funções por escassez de candidatos (menos candidatos → processa primeiro)
-      // preservando a prioridade pastoral original quando configurada explicitamente.
-      const funcoesComCandidatos = cel.funcoes.map((f) => {
-        const candidatos = membrosEfetivos.filter((m) => {
-          if (!membroPara[m.id]?.includes(f.ministerio_id)) return false;
-          // restricoes_dia_semana não é exclusão — o motor a trata como penalidade suave
-          if (membroEstaBloqueado(m.id, cel.data, indispParaGeracao, cel.hora_inicio)) return false;
-          return true;
-        }).length;
-        return { ...f, _candidatos: candidatos };
-      });
-      // Ordena por (candidatos ASC) — garantindo que funções escassas são alocadas primeiro
-      funcoesComCandidatos.sort((a, b) => a._candidatos - b._candidatos);
-
-      const funcoesPedido = funcoesComCandidatos.map((f, idx) => ({
-        ministerio_id:     f.ministerio_id,
-        quantidade:        f.quantidade,
-        ministerio:        { id: f.ministerio_id, nome: f.ministerio_nome, cor: f.ministerio_cor },
-        // ordem_prioridade reflete a posição após sort por escassez
-        ordem_prioridade:  idx,
-        ...(f.atuacoes_exigidas?.length ? { atuacoes_exigidas: f.atuacoes_exigidas } : {}),
-      }));
-
-      // Chama o motor V3 para TODAS as celebrações (missas comuns e solenidades)
-      // Motor detecta modo automaticamente: solene=true → scoring mérito; false → equidade
-      // BUG-1 fix: preferenciaisSolene agora repassado ao motor (estava ausente)
-      // Nota BUG-2: missas_padrao não possui modo_selecao — campo existe apenas em escalas
-      //   individuais. Solenidades ativam mérito automaticamente via solene=true.
-      //   Suporte a modo_selecao por missa padrão requer decisão de design + migration futura.
-      // Ajusta op e er com deltas intra-lote das celebrações anteriores a esta.
-      // Para o alocado: op++, er++ → S2 cai (op > er sempre ⟹ (er+1)/(op+1) > er/op).
-      // Para elegível não alocado: op++, er igual → S2 sobe levemente.
-      // Para bloqueado/inelegível: sem delta → S2 inalterado.
-      let oportunidadesMapAjustado: Map<string, Map<string, OportunidadesMembro>> | undefined;
-      if (oportunidadesMapBase) {
-        oportunidadesMapAjustado = new Map();
-        for (const [minId, minMap] of oportunidadesMapBase) {
-          const ajustado = new Map<string, OportunidadesMembro>();
-          for (const [memId, oport] of minMap) {
-            // COUNT(DISTINCT escala_id): deduplica por cel._id (celebracaoId).
-            // `date` é insuficiente — duas celebrações distintas no mesmo dia
-            // compartilhariam a data e seriam incorretamente colapsadas em 1.
-            const batchErCount = new Set(
-              batchErHistory
-                .filter((h) => h.memberId === memId && h.ministerioId === minId)
-                .map((h) => h.celebracaoId)
-            ).size;
-            const batchOpCount = batchOportunidades.get(memId)?.get(minId) ?? 0;
-            ajustado.set(memId, {
-              oportunidades:     oport.oportunidades     + batchOpCount,
-              escalas_recebidas: oport.escalas_recebidas + batchErCount,
-            });
-          }
-          oportunidadesMapAjustado.set(minId, ajustado);
-        }
-      }
-
-      const resultado = generateEscalaWithAlertas(
-        { titulo: cel.titulo, data: cel.data, tipo: cel.tipo, observacoes: null },
-        funcoesPedido,
-        membrosComAtuacoes,
-        membroMinisterios,
-        {
-          history:              [...assignmentHistory, ...batchHistory],
-          indisponibilidades:   indispParaGeracao,
-          restricoes:           funcaoRestricoes,
-          config:               engineConfig,
-          solene:               cel.solene,
-          tem_adoracao:         cel.tem_adoracao,
-          tem_bispo:            cel.tem_bispo,
-          preferenciaisSolene,  // BUG-1: membros preferenciais agora chegam ao motor
-          oportunidadesMap:     oportunidadesMapAjustado,
-        }
-      );
-
-      // Atualiza batchHistory e batchOportunidades para a próxima celebração.
-      // batchHistory: rastreia alocações (er++)
-      // batchOportunidades: rastreia quem era elegível (op++) — deve ser chamado DEPOIS
-      // do motor para não influenciar a celebração atual, apenas as seguintes.
-      resultado.sugestoes.forEach((s) => {
-        batchHistory.push({ memberId: s.membro_id, ministerioId: s.ministerio_id, date: cel.data });
-        batchErHistory.push({ memberId: s.membro_id, ministerioId: s.ministerio_id, celebracaoId: cel._id });
-      });
-      if (oportunidadesMapBase) {
-        // Passa indispParaOportunidades (sem missaRestricaoIndisp) para alinhar com a RPC.
-        registrarOportunidadesBatch(cel.funcoes, cel.data, indispParaOportunidades, cel.hora_inicio);
-      }
-
-      // Detecta funções que ficaram com vagas
-      const funcoesVagas: FuncaoVagaDetalhe[] = resultado.detalhesPorFuncao
-        .filter((d) => d.alocados < d.solicitados)
-        .map((d) => ({
-          celebracao:      cel.titulo,
-          data:            cel.data,
-          ministerio_nome: d.ministerio_nome,
-          solicitados:     d.solicitados,
-          alocados:        d.alocados,
-          motivo:          d.motivo_vazio,
-        }));
-
-      if (resultado.alertas.length > 0) todosAlertasGlobais.push(...resultado.alertas);
-
-      plano.push({
-        cel,
-        alocacoes:    resultado.sugestoes,
-        funcoesVagas,
-        semFuncoes:   false,
-        alertas:      resultado.alertas,
-        indispEfetivas: indispParaGeracao,
-      });
-    }
-
-    // ── Contagem de escalas após geração principal ───────────────────────────
-    const escalasContador = new Map<string, number>();
-    for (const p of plano) {
-      for (const a of p.alocacoes) {
-        escalasContador.set(a.membro_id, (escalasContador.get(a.membro_id) ?? 0) + 1);
-      }
-    }
-
-    // ── Validador único de candidato — reutiliza as mesmas hard constraints do motor ──
-    // Deve ser chamado ANTES de qualquer inserção ou deslocamento nas Fases 2 e B.
-    // Retorna true somente se o motor aceitaria este membro para esta função/célula.
-    //
-    // Limitação conhecida: atuacoes_exigidas não é verificado aqui porque o assistente
-    // não busca esse campo nas queries de missaPadraoFuncoes/tipoMissaFuncoes. Essa
-    // limitação existe também na chamada principal ao motor (funcoesPedido, linha 860).
-    // A correção requer mudança nas queries — registrado para sprint futuro.
-    function candidatoValido(
-      m: Membro,
-      planoCel: PlanoCelebracao,
-      f: FuncaoCelebracao,
-      planoAtual: PlanoCelebracao[],
-    ): boolean {
-      // 1. Vínculo membro ↔ função
-      if (!membroPara[m.id]?.includes(f.ministerio_id)) return false;
-
-      // 2. Restrição de função: nao_pode (funcaoRestricoes da paróquia)
-      if (funcaoRestricoes.some(
-        (r) => r.membro_id === m.id && r.ministerio_id === f.ministerio_id && r.tipo === "nao_pode"
-      )) return false;
-
-      // 3. Indisponibilidade + restrição de missa (indispEfetivas inclui ambas)
-      if (membroEstaBloqueado(m.id, planoCel.cel.data, planoCel.indispEfetivas, planoCel.cel.hora_inicio)) return false;
-
-      // 4. Duplicidade na mesma celebração
-      if (planoCel.alocacoes.some((a) => a.membro_id === m.id)) return false;
-
-      // 5. Conflito no mesmo dia em outra célula do plano
-      // (mesma regra que sameDayBlocks no motor: membro já alocado numa célula deste dia)
-      if (planoAtual.some(
-        (p) => p !== planoCel && p.cel.data === planoCel.cel.data && p.alocacoes.some((a) => a.membro_id === m.id)
-      )) return false;
-
-      // 6. Intervalo mínimo de dias configurado (usa assignmentHistory + batchHistory)
-      if (engineConfig.intervalo_minimo_dias && engineConfig.intervalo_minimo_dias > 0) {
-        const limite = format(
-          addDays(new Date(planoCel.cel.data + "T12:00:00"), -engineConfig.intervalo_minimo_dias),
-          "yyyy-MM-dd"
-        );
-        const historico = [...assignmentHistory, ...batchHistory];
-        if (historico.some(
-          (h) => h.memberId === m.id && h.date && h.date >= limite && h.date < planoCel.cel.data
-        )) return false;
-      }
-
-      // 7. Incompatibilidades entre membros (respeita pares membro_incompatibilidades)
-      const incompatIds = new Set(
-        incompatibilidades
-          .filter((inc) => inc.membro_a_id === m.id || inc.membro_b_id === m.id)
-          .map((inc) => (inc.membro_a_id === m.id ? inc.membro_b_id : inc.membro_a_id))
-      );
-      if (incompatIds.size > 0 && planoCel.alocacoes.some((a) => incompatIds.has(a.membro_id))) return false;
-
-      // Nota: forcar_escalacao_solene NÃO é exclusão hard no motor — é bônus de scoring.
-      // Membros sem a flag continuam elegíveis para solenidades (Pool1 normal).
-      // Não aplicamos restrição extra aqui para manter consistência com o motor.
-
-      return true;
-    }
-
-    // ── Cobertura mínima: Fase 2 (vaga aberta) + Fase B (deslocamento) ────────
-    // Garante que todo membro elegível receba ao menos 1 escala no período.
-    // Invariante preservado: nenhum membro que tinha ≥1 escala pode terminar com 0.
-    //   • Fase 2: injeta em vaga com espaço disponível (alocados < quantidade)
-    //   • Fase B: desloca membro com ≥2 escalas para liberar vaga — quem sai fica com ≥1
-    //   • candidatoValido() rejeita inserções que o motor também rejeitaria
-    //   • 1 operação por celebração (celComCoberturaMinima) — evita concentrar todos numa célula
-    const celComCoberturaMinima = new Set<string>();
-    const celKey = (p: PlanoCelebracao) => `${p.cel.data}|${p.cel.titulo}`;
-
-    for (const m of membros) {
-      if ((escalasContador.get(m.id) ?? 0) > 0) continue;
-      if ((membroOportunidades.get(m.id) ?? 0) === 0) continue;
-
-      let coberto = false;
-
-      // ── Fase 2: vaga aberta ────────────────────────────────────────────────
-      for (const planoCel of plano) {
-        if (coberto) break;
-        if (planoCel.semFuncoes) continue;
-        if (celComCoberturaMinima.has(celKey(planoCel))) continue;
-
-        for (const f of planoCel.cel.funcoes) {
-          if (!candidatoValido(m, planoCel, f, plano)) continue;
-          const jaAlocados = planoCel.alocacoes.filter((a) => a.ministerio_id === f.ministerio_id).length;
-          if (jaAlocados >= f.quantidade) continue;
-
-          planoCel.alocacoes.push({ membro_id: m.id, ministerio_id: f.ministerio_id });
-          escalasContador.set(m.id, 1);
-          planoCel.alertas.push(`ℹ ${m.nome} adicionado(a) para garantir ao menos uma escala no período.`);
-          todosAlertasGlobais.push(`ℹ "${planoCel.cel.titulo}" (${planoCel.cel.data}): ${m.nome} — cobertura mínima (vaga aberta).`);
-          celComCoberturaMinima.add(celKey(planoCel));
-          coberto = true;
-          break;
-        }
-      }
-
-      if (coberto) continue;
-
-      // ── Fase B: deslocamento ───────────────────────────────────────────────
-      // Só desloca membros com ≥2 escalas → quem sai termina com ≥1 (invariante preservado).
-      for (const planoCel of plano) {
-        if (coberto) break;
-        if (planoCel.semFuncoes) continue;
-        if (celComCoberturaMinima.has(celKey(planoCel))) continue;
-
-        for (const f of planoCel.cel.funcoes) {
-          if (!candidatoValido(m, planoCel, f, plano)) continue;
-
-          const ocupantes = planoCel.alocacoes.filter((a) => a.ministerio_id === f.ministerio_id);
-          const candidatoDeslocamento = ocupantes
-            .map((a) => ({ membro_id: a.membro_id, count: escalasContador.get(a.membro_id) ?? 0 }))
-            .sort((a, b) => b.count - a.count)
-            .find((a) => a.count >= 2);
-
-          if (!candidatoDeslocamento) continue;
-
-          const idxRem = planoCel.alocacoes.findIndex(
-            (a) => a.membro_id === candidatoDeslocamento.membro_id && a.ministerio_id === f.ministerio_id
-          );
-          if (idxRem === -1) continue;
-
-          const nomeDeslocado = membrosEfetivos.find((x) => x.id === candidatoDeslocamento.membro_id)?.nome ?? candidatoDeslocamento.membro_id;
-          planoCel.alocacoes.splice(idxRem, 1);
-          escalasContador.set(candidatoDeslocamento.membro_id, candidatoDeslocamento.count - 1);
-          planoCel.alocacoes.push({ membro_id: m.id, ministerio_id: f.ministerio_id });
-          escalasContador.set(m.id, 1);
-          planoCel.alertas.push(
-            `ℹ ${m.nome} adicionado(a) por cobertura mínima (substituiu ${nomeDeslocado} que possui outras escalas no mês).`
-          );
-          todosAlertasGlobais.push(
-            `ℹ "${planoCel.cel.titulo}" (${planoCel.cel.data}): ${m.nome} — cobertura mínima (deslocou ${nomeDeslocado}).`
-          );
-          celComCoberturaMinima.add(celKey(planoCel));
-          coberto = true;
-          break;
-        }
-      }
-    }
-
-    // ── Sumário ──
-    const membroEscalas = escalasContador;
-
-    const distribuicao = membrosEfetivos
-      .filter((m) => membroEscalas.has(m.id) || (membroOportunidades.get(m.id) ?? 0) > 0)
-      .map((m) => {
-        const atuacoes = membroAtuacoes[m.id] ?? [];
-        const grupo: "acolito" | "cerimonario" | null =
-          atuacoes.includes(ATUACAO_CERIMONARIO_ID) ? "cerimonario" :
-          atuacoes.includes(ATUACAO_ACOLITO_ID)     ? "acolito"     : null;
-        return {
-          id:           m.id,
-          nome:         m.nome,
-          count:        membroEscalas.get(m.id) ?? 0,
-          oportunidades: membroOportunidades.get(m.id) ?? 0,
-          taxa: (() => {
-            const op = membroOportunidades.get(m.id) ?? 0;
-            const sc = membroEscalas.get(m.id) ?? 0;
-            return op > 0 ? sc / op : 0;
-          })(),
-          grupo,
-        };
-      })
-      .sort((a, b) => b.count - a.count);
-
-    // Membros com oportunidades reais mas que ainda ficaram com 0 escalas (após deslocamento)
-    const membrosElegiveisSemEscala: MembroCobertura[] = distribuicao
-      .filter((d) => d.count === 0 && d.oportunidades > 0)
-      .map((d) => ({
-        id: d.id,
-        nome: d.nome,
-        escalas: d.count,
-        oportunidades: d.oportunidades,
-        taxa: d.taxa,
-        motivo_sem_escala:
-          "Todas as vagas compatíveis estavam ocupadas por membros sem disponibilidade para deslocamento.",
-      }));
-
-    // Membros verdadeiramente inelegíveis: ativos mas sem oportunidade válida no período
-    const membrosInelegiveis: MembroCobertura[] = membrosEfetivos
-      .filter((m) => !membroEscalas.has(m.id) && (membroOportunidades.get(m.id) ?? 0) === 0)
-      .map((m) => {
-        // Determina o motivo objetivo
-        const temVinculo = preVisualizacao.some((cel) =>
-          cel.funcoes.some((f) => membroPara[m.id]?.includes(f.ministerio_id))
-        );
-        const todasIndisp = temVinculo && preVisualizacao
-          .filter((cel) => cel.funcoes.some((f) => membroPara[m.id]?.includes(f.ministerio_id)))
-          .every((cel) => {
-            const diaSemana = new Date(cel.data + "T12:00:00").getDay();
-            if (m.restricoes_dia_semana?.includes(diaSemana)) return true;
-            const missaCel = missasPadrao.find((mp) => mp.id === cel.missaPadraoId);
-            const restDiaCel = cel.esporadico
-              ? missasPadrao
-                  .filter((mp) => mp.recorrencia?.tipo !== "esporadico" && mp.dia_semana === diaSemana)
-                  .flatMap((mp) => (membroMissaRestricoes[mp.id] ?? []).map((mid) => ({ membro_id: mid, data: cel.data })))
-              : (missaCel ? (membroMissaRestricoes[missaCel.id] ?? []) : [])
-                  .map((mid) => ({ membro_id: mid, data: cel.data }));
-            return membroEstaBloqueado(m.id, cel.data, [...indisponibilidades, ...(restDiaCel as IndispRow[])]);
-          });
-        const motivo = !temVinculo
-          ? "Sem vínculo com nenhuma função presente no período."
-          : todasIndisp
-          ? "Indisponível ou com restrição em todas as celebrações compatíveis."
-          : "Sem oportunidade válida no período.";
-        return { id: m.id, nome: m.nome, escalas: 0, oportunidades: 0, taxa: 0, motivo_sem_escala: motivo };
-      });
-
-    const totalFuncoes    = plano.filter((p) => !p.semFuncoes).reduce((s, p) => s + p.cel.funcoes.reduce((a, f) => a + f.quantidade, 0), 0);
-    const funcoesVagasNum = plano.filter((p) => !p.semFuncoes).reduce((s, p) => s + p.funcoesVagas.reduce((a, f) => a + (f.solicitados - f.alocados), 0), 0);
-    const celebracoesIncompletas = plano.filter((p) => !p.semFuncoes && p.funcoesVagas.length > 0).length;
-
-    return {
-      plano,
-      sumario: {
-        totalCelebracoes:         plano.length,
-        celebracoesCompletas:     plano.filter((p) => !p.semFuncoes && p.funcoesVagas.length === 0).length,
-        celebracoesIncompletas,
-        celebracoesSemFuncoes:    plano.filter((p) => p.semFuncoes).length,
-        totalFuncoes,
-        funcoesPreenchidas:       totalFuncoes - funcoesVagasNum,
-        funcoesVagas:             funcoesVagasNum,
-        membrosEscalados:         membroEscalas.size,
-        membrosElegiveisSemEscala,
-        membrosInelegiveis,
-        distribuicao,
-        alertas:                  todosAlertasGlobais,
-        s2Ativo,
-      },
-    };
+  /** Remove a marca de suspensão vinda do cache antes de reaplicar as decisões frescas. */
+  function semMarcaSuspensao(): Membro[] {
+    return membros.map((m) => ({ ...m, suspenso: false }));
   }
 
   // ── Simulação (sem DB) ────────────────────────────────────────────────────
   const simularMutation = useMutation({
-    mutationFn: async () => computarPlano(),
+    mutationFn: async () => {
+      // Só leitura: usa as suspensões vigentes sem recalculá-las (o recálculo grava no banco
+      // e fica para a geração). Erro na consulta interrompe — nunca trata como "sem suspensos".
+      const decisoes = await buscarDecisoesPresenca(supabase as any, paroquiaId);
+      const { elegiveis, suspensos } = filtrarElegiveis(semMarcaSuspensao(), decisoes as DecisaoPresenca[]);
+      return montarPlano([...elegiveis, ...suspensos.map((m) => ({ ...m, suspenso: true }))]);
+    },
     onSuccess: (resultado) => setSimulacao(resultado),
     onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
   });
@@ -1348,22 +811,23 @@ export function AssistenteGeracaoEscalas({
   // ── Commit (grava no banco usando o plano da simulação) ───────────────────
   const gerarMutation = useMutation({
     mutationFn: async () => {
+      if (erroDadosMotor) throw new Error(erroDadosMotor);
       // FASE 6C: recalcula elegibilidade fresca — nunca reutiliza cache React Query
       const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensos } = await resolverElegibilidadeFase6c(
         supabase as any,
         paroquiaId,
-        membros,
+        semMarcaSuspensao(),
       );
 
-      // Suspensos não saem da lista: entram marcados e o motor só os usa em último recurso,
-      // quando a vaga ficaria vazia (com alerta). Nunca à frente de quem está elegível.
+      // Suspensos entram marcados apenas para o relatório: a regra central nunca os escala,
+      // nem na cobertura mínima (que percorre esta mesma lista fresca).
       const membrosComSuspensos: Membro[] = [
         ...membrosElegiveisFrecos,
         ...membrosSuspensos.map((m) => ({ ...m, suspenso: true })),
       ];
 
       // Sempre recalcula com membros frescos — não reutiliza simulação pré-filtrada
-      const sim = await computarPlano(membrosComSuspensos);
+      const sim = await montarPlano(membrosComSuspensos);
       const total = sim.plano.length;
       setProgresso({ atual: 0, total });
 

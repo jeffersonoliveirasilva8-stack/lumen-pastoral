@@ -9,6 +9,7 @@
  */
 
 import { filtrarElegiveis, type DecisaoPresenca } from "./elegibilidade-presenca";
+import { buscarTodasPaginas } from "../lib/supabase-paginacao";
 
 // ─── Tipos públicos ───────────────────────────────────────────────────────────
 
@@ -55,14 +56,8 @@ export async function resolverElegibilidadeFase6c<T extends { id: string }>(
     );
   }
 
-  // Passo 2: busca decisões de elegibilidade atualizadas
-  const { data: decisoesFrescas, error: decError } = await client.rpc(
-    "coord_get_elegibilidade_presenca",
-    { p_paroquia_id: paroquiaId },
-  );
-  if (decError) {
-    throw new Error(`Falha ao obter elegibilidade (FASE 6C): ${decError.message}`);
-  }
+  // Passo 2: busca decisões de elegibilidade atualizadas (paginado; erro interrompe a geração)
+  const decisoesFrescas = await buscarDecisoesPresenca(client, paroquiaId);
 
   // Passo 3: filtra suspensos da lista de membros
   const { elegiveis, suspensos } = filtrarElegiveis(
@@ -71,4 +66,31 @@ export async function resolverElegibilidadeFase6c<T extends { id: string }>(
   );
 
   return { elegiveis, suspensos };
+}
+
+/**
+ * Decisões ativas de presença (suspensões e restabelecimentos) da paróquia.
+ * Paginado com .range() quando o cliente é o Supabase real; lança erro em vez de
+ * devolver lista vazia — uma lista vazia faria todos os suspensos parecerem elegíveis.
+ */
+export async function buscarDecisoesPresenca(
+  client: SupabaseRpcClient,
+  paroquiaId: string,
+): Promise<DecisaoPresenca[]> {
+  const args = { p_paroquia_id: paroquiaId };
+  const primeira = client.rpc("coord_get_elegibilidade_presenca", args) as unknown;
+  const ehBuilder = typeof (primeira as { order?: unknown })?.order === "function";
+  try {
+    if (ehBuilder) {
+      return await buscarTodasPaginas<DecisaoPresenca>(
+        () => (client.rpc("coord_get_elegibilidade_presenca", args) as any).order("membro_id").order("criado_em"),
+        { contexto: "Suspensões", chave: (d) => `${d.membro_id}|${d.tipo}|${d.criado_em}` },
+      );
+    }
+    const { data, error } = await (primeira as Promise<{ data: unknown; error: { message: string } | null }>);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as DecisaoPresenca[];
+  } catch (e) {
+    throw new Error(`Falha ao obter elegibilidade (FASE 6C): ${(e as Error).message}`);
+  }
 }
