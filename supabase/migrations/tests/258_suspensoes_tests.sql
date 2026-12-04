@@ -316,13 +316,13 @@ DECLARE r record; n int; esperado int; u text;
 BEGIN
   SELECT count(*) INTO esperado FROM membro_decisoes_presenca WHERE paroquia_id='aaaaaaaa-0000-0000-0000-000000000001' AND ativa AND status='aprovada';
   PERFORM chk('C0. há decisões vigentes para comparar (>0)', esperado > 0, esperado::text);
-  FOREACH u IN ARRAY ARRAY['adminA','lider','coordLinha','comum','adminB'] LOOP
+  FOREACH u IN ARRAY ARRAY['adminA','lider','coordLinha','coordMissal','comum','adminB'] LOOP
     PERFORM as_user(u);
     SET LOCAL ROLE authenticated;
     SELECT count(*) INTO n FROM coord_get_elegibilidade_presenca('aaaaaaaa-0000-0000-0000-000000000001');
     RESET ROLE;
-    PERFORM chk('C1. elegibilidade via RLS — ' || u || ' vê ' || CASE WHEN u IN ('adminA','lider','coordLinha') THEN 'todas as vigentes' ELSE 'nenhuma' END,
-      CASE WHEN u IN ('adminA','lider','coordLinha') THEN n = esperado ELSE n = 0 END, n::text || '/' || esperado::text);
+    PERFORM chk('C1. elegibilidade via RLS — ' || u || ' vê ' || CASE WHEN u IN ('adminA','lider','coordLinha','coordMissal') THEN 'todas as vigentes' ELSE 'nenhuma' END,
+      CASE WHEN u IN ('adminA','lider','coordLinha','coordMissal') THEN n = esperado ELSE n = 0 END, n::text || '/' || esperado::text);
   END LOOP;
   -- pendentes/rejeitadas/encerradas nunca aparecem para o motor
   PERFORM as_user('adminA');
@@ -333,5 +333,10 @@ BEGIN
   PERFORM chk('C2. motor nunca vê suspensão pendente/rejeitada/encerrada como vigente', n = 0, n::text);
 END $$;
 
+SELECT chk('S1. service_role não insere/altera/apaga direto no histórico',
+  NOT has_table_privilege('service_role','public.membro_suspensao_eventos','INSERT')
+  AND NOT has_table_privilege('service_role','public.membro_suspensao_eventos','UPDATE')
+  AND NOT has_table_privilege('service_role','public.membro_suspensao_eventos','DELETE')
+  AND NOT has_table_privilege('service_role','public.membro_suspensao_eventos','TRUNCATE'));
 SELECT CASE WHEN ok THEN 'ok   ' ELSE 'FALHOU ' END || nome || coalesce(' [' || det || ']','') FROM tres ORDER BY n;
 SELECT CASE WHEN count(*) FILTER (WHERE NOT ok) = 0 THEN 'TODOS OS ' || count(*) || ' TESTES PASSARAM' ELSE count(*) FILTER (WHERE NOT ok) || ' FALHAS de ' || count(*) END FROM tres;

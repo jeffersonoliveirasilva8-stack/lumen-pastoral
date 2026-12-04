@@ -261,6 +261,12 @@ ALTER TABLE public.membro_suspensao_eventos FORCE ROW LEVEL SECURITY;
 -- Nenhum acesso direto por clientes: leitura só via coord_listar_eventos_suspensao
 -- (que aplica o escopo de paróquia/função); escrita só pelas RPCs SECURITY DEFINER.
 REVOKE ALL ON public.membro_suspensao_eventos FROM PUBLIC, anon, authenticated;
+-- service_role (chave de servidor) também não grava direto: só as RPCs (dono da função) inserem.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.membro_suspensao_eventos FROM service_role;
+  END IF;
+END $$;
 DROP POLICY IF EXISTS susp_eventos_sem_acesso_direto ON public.membro_suspensao_eventos;
 CREATE POLICY susp_eventos_sem_acesso_direto ON public.membro_suspensao_eventos
   FOR ALL TO authenticated, anon USING (false) WITH CHECK (false);
@@ -750,6 +756,14 @@ CREATE POLICY "decisoes_read_coord_admin"
         WHERE m.auth_user_id = auth.uid()
           AND m.paroquia_id = membro_decisoes_presenca.paroquia_id
           AND c.ativo = true
+      )
+      -- coordenador só por papel no login (sem linha ligada em coordenadores): agora também
+      -- pode rodar o cálculo, então precisa enxergar as suspensões vigentes no motor.
+      OR EXISTS (
+        SELECT 1 FROM public.user_roles ur
+        WHERE ur.user_id = auth.uid()
+          AND ur.paroquia_id = membro_decisoes_presenca.paroquia_id
+          AND ur.role = 'coordenador'
       )
     )
   );
