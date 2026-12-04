@@ -47,6 +47,7 @@ import { Route as AuthenticatedRelatoriosSubstituicoesRouteImport } from './rout
 import { Route as AuthenticatedSacristiaRouteImport } from './routes/_authenticated/sacristia'
 import { Route as AuthenticatedSolicitacoesRouteImport } from './routes/_authenticated/solicitacoes'
 import { Route as AuthenticatedSubstituicoesRouteImport } from './routes/_authenticated/substituicoes'
+import { Route as AuthenticatedSuspensoesRouteImport } from './routes/_authenticated/suspensoes'
 import { Route as AuthAdminMfaRouteImport } from './routes/auth.admin-mfa'
 import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
 import { Route as AuthMfaChallengeRouteImport } from './routes/auth.mfa-challenge'
@@ -292,6 +293,11 @@ const AuthenticatedSubstituicoesRoute =
     path: '/substituicoes',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
+const AuthenticatedSuspensoesRoute = AuthenticatedSuspensoesRouteImport.update({
+  id: '/suspensoes',
+  path: '/suspensoes',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
 const AuthAdminMfaRoute = AuthAdminMfaRouteImport.update({
   id: '/auth/admin-mfa',
   path: '/auth/admin-mfa',
@@ -540,6 +546,7 @@ export interface FileRoutesByFullPath {
   '/sacristia': typeof AuthenticatedSacristiaRoute
   '/solicitacoes': typeof AuthenticatedSolicitacoesRoute
   '/substituicoes': typeof AuthenticatedSubstituicoesRoute
+  '/suspensoes': typeof AuthenticatedSuspensoesRoute
   '/auth/admin-mfa': typeof AuthAdminMfaRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/mfa-challenge': typeof AuthMfaChallengeRoute
@@ -619,6 +626,7 @@ export interface FileRoutesByTo {
   '/sacristia': typeof AuthenticatedSacristiaRoute
   '/solicitacoes': typeof AuthenticatedSolicitacoesRoute
   '/substituicoes': typeof AuthenticatedSubstituicoesRoute
+  '/suspensoes': typeof AuthenticatedSuspensoesRoute
   '/auth/admin-mfa': typeof AuthAdminMfaRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/mfa-challenge': typeof AuthMfaChallengeRoute
@@ -700,6 +708,7 @@ export interface FileRoutesById {
   '/_authenticated/sacristia': typeof AuthenticatedSacristiaRoute
   '/_authenticated/solicitacoes': typeof AuthenticatedSolicitacoesRoute
   '/_authenticated/substituicoes': typeof AuthenticatedSubstituicoesRoute
+  '/_authenticated/suspensoes': typeof AuthenticatedSuspensoesRoute
   '/auth/admin-mfa': typeof AuthAdminMfaRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/auth/mfa-challenge': typeof AuthMfaChallengeRoute
@@ -781,6 +790,7 @@ export interface FileRouteTypes {
     | '/sacristia'
     | '/solicitacoes'
     | '/substituicoes'
+    | '/suspensoes'
     | '/auth/admin-mfa'
     | '/auth/callback'
     | '/auth/mfa-challenge'
@@ -860,6 +870,7 @@ export interface FileRouteTypes {
     | '/sacristia'
     | '/solicitacoes'
     | '/substituicoes'
+    | '/suspensoes'
     | '/auth/admin-mfa'
     | '/auth/callback'
     | '/auth/mfa-challenge'
@@ -940,6 +951,7 @@ export interface FileRouteTypes {
     | '/_authenticated/sacristia'
     | '/_authenticated/solicitacoes'
     | '/_authenticated/substituicoes'
+    | '/_authenticated/suspensoes'
     | '/auth/admin-mfa'
     | '/auth/callback'
     | '/auth/mfa-challenge'
@@ -1276,6 +1288,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSubstituicoesRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/suspensoes': {
+      id: '/_authenticated/suspensoes'
+      path: '/suspensoes'
+      fullPath: '/suspensoes'
+      preLoaderRoute: typeof AuthenticatedSuspensoesRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/auth/admin-mfa': {
       id: '/auth/admin-mfa'
       path: '/auth/admin-mfa'
@@ -1604,6 +1623,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedSacristiaRoute: typeof AuthenticatedSacristiaRoute
   AuthenticatedSolicitacoesRoute: typeof AuthenticatedSolicitacoesRoute
   AuthenticatedSubstituicoesRoute: typeof AuthenticatedSubstituicoesRoute
+  AuthenticatedSuspensoesRoute: typeof AuthenticatedSuspensoesRoute
   AuthenticatedAdminLiturgiaRoute: typeof AuthenticatedAdminLiturgiaRoute
   AuthenticatedAdminParoquiasRoute: typeof AuthenticatedAdminParoquiasRoute
   AuthenticatedAdminWhatsappRoute: typeof AuthenticatedAdminWhatsappRoute
@@ -1640,6 +1660,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedSacristiaRoute: AuthenticatedSacristiaRoute,
   AuthenticatedSolicitacoesRoute: AuthenticatedSolicitacoesRoute,
   AuthenticatedSubstituicoesRoute: AuthenticatedSubstituicoesRoute,
+  AuthenticatedSuspensoesRoute: AuthenticatedSuspensoesRoute,
   AuthenticatedAdminLiturgiaRoute: AuthenticatedAdminLiturgiaRoute,
   AuthenticatedAdminParoquiasRoute: AuthenticatedAdminParoquiasRoute,
   AuthenticatedAdminWhatsappRoute: AuthenticatedAdminWhatsappRoute,

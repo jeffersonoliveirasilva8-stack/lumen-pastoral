@@ -48,7 +48,7 @@ function getActiveModule(pathname: string): string {
   if (pathname.startsWith("/escalas") || pathname.startsWith("/sacristia") || pathname.startsWith("/relatorios")) return "/escalas";
   if (pathname.startsWith("/substituicoes")) return "/substituicoes";
   if (pathname.startsWith("/membros") || pathname.startsWith("/auditoria") || pathname.startsWith("/solicitacoes")) return "/membros";
-  if (pathname.startsWith("/ranking")) return "/ranking";
+  if (pathname.startsWith("/ranking") || pathname.startsWith("/suspensoes")) return "/ranking";
   if (pathname.startsWith("/espiritualidade")) return "/espiritualidade";
   if (pathname.startsWith("/formacoes")) return "/formacoes";
   if (pathname.startsWith("/ocorrencias")) return "/ocorrencias";
