@@ -57,6 +57,8 @@ export type AssignmentHistoryEntry = {
   date?: string | null;
   /** 'solene' | 'bispo' — preenchido pela trigger no DB. Permite rodízio exclusivo entre solenidades. */
   tipoEvento?: string | null;
+  /** Escala de origem, quando conhecida — permite tirar do histórico só a própria escala ao reorganizá-la. */
+  escalaId?: string | null;
 };
 
 export type FuncaoRestricao = {
@@ -104,6 +106,8 @@ type AllocOptions = {
   debug?: boolean;
   /** Mapa de oportunidades S2 por ministerio_id → membro_id → dados. Construído via buildOportunidadesMap(). */
   oportunidadesMap?: Map<string, Map<string, OportunidadesMembro>>;
+  /** Membros que marcaram "não posso" nesta missa (membro_missa_restricoes). Bloqueio obrigatório. */
+  naoPodeMissa?: ReadonlySet<string>;
 };
 
 // ── Logging condicional ───────────────────────────────────────────────────────
@@ -239,9 +243,11 @@ function _buildAndAllocate(
   logDebug(`Histórico: ${historicoRecente.length} registros`, debug);
 
   // ── Bloqueia dupla escalação no mesmo dia em outra celebração ──────────────
-  const sameDayBlocks: IndisponibilidadeEngine[] = historicoRecente
-    .filter((h) => h.data === evento.data)
-    .map((h) => ({ membro_id: h.membro_id, data: evento.data }));
+  // Restrição obrigatória, separada das indisponibilidades: o toggle
+  // "ignorar indisponibilidades" da escala NÃO libera dupla escalação no dia.
+  const ocupadosNoDia = new Set(
+    historicoRecente.filter((h) => h.data === evento.data).map((h) => h.membro_id),
+  );
 
   const indisponibilidades: IndisponibilidadeEngine[] = [
     ...(options?.indisponibilidades ?? []).map((i) => ({
@@ -251,11 +257,11 @@ function _buildAndAllocate(
       hora_inicio: i.hora_inicio,
       hora_fim: i.hora_fim,
       data_fim: i.data_fim,
+      cancelada: i.cancelada,
     })),
-    ...sameDayBlocks,
   ];
 
-  logDebug(`Indisponibilidades + bloqueios mesmo dia: ${indisponibilidades.length}`, debug);
+  logDebug(`Indisponibilidades: ${indisponibilidades.length} | ocupados no dia: ${ocupadosNoDia.size}`, debug);
 
   // ── DIAGNÓSTICO: candidatos por função ────────────────────────────────────
   if (debug) {
@@ -286,6 +292,7 @@ function _buildAndAllocate(
     historicoRecente, config, options?.preferenciaisSolene ?? [], incompatMap,
     options?.ignorar_indisponibilidades ?? false,
     options?.oportunidadesMap,
+    { ocupadosNoDia, naoPodeMissa: options?.naoPodeMissa },
   );
 
   if (debug) {
