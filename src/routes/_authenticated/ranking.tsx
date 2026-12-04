@@ -1,5 +1,5 @@
 import React from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { SubscriptionGate } from "@/components/billing/SubscriptionGate";
 import { useSetPageTabs } from "@/contexts/page-tabs";
 import { ListSkeleton } from "@/components/ui/page-skeleton";
@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { useMutation } from "@tanstack/react-query";
+import { justificativaValida, mensagemErroSuspensao } from "@/biblioteca/suspensoes";
 import type { DecisaoPresenca } from "@/biblioteca/elegibilidade-presenca";
 import {
   Sheet, SheetContent, SheetHeader, SheetTitle,
@@ -293,6 +294,9 @@ function AvaliacaoParticipacao() {
           <h1 className="page-header-title">Avaliação de Participação</h1>
           <p className="page-header-sub">Distribuição de convocações, presença e equidade pastoral.</p>
         </div>
+        <Link to="/suspensoes" className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/50">
+          <ShieldAlert className="h-3.5 w-3.5" /> Suspensões
+        </Link>
       </div>
 
       {/* Seletor de abas */}
@@ -880,7 +884,7 @@ function HistoricoSheet({ membro, decisao, onClose, onRestabelecido }: {
     mutationFn: async () => {
       const { data, error } = await anyDb.rpc("coord_restabelecer_membro_presenca", {
         p_membro_id: membro!.id,
-        p_motivo:    motivo.trim() || null,
+        p_motivo:    motivo.trim(),
       });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
@@ -894,7 +898,7 @@ function HistoricoSheet({ membro, decisao, onClose, onRestabelecido }: {
     },
     onError: (e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      toast.error(msg === "apenas_coordenacao_ativa" ? "Apenas coordenadores ativos podem restabelecer membros." : `Erro ao restabelecer: ${msg}`);
+      toast.error(mensagemErroSuspensao(msg));
     },
   });
 
@@ -974,13 +978,13 @@ function HistoricoSheet({ membro, decisao, onClose, onRestabelecido }: {
                     type="text"
                     value={motivo}
                     onChange={(e) => setMotivo(e.target.value)}
-                    placeholder="Motivo do restabelecimento (opcional)"
+                    placeholder="Justificativa da retirada (obrigatória)"
                     className="w-full rounded-lg border border-orange-300 bg-white dark:bg-orange-950 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-orange-400"
                   />
                   <div className="flex gap-2">
                     <button
                       onClick={() => restabelecerMutation.mutate()}
-                      disabled={restabelecerMutation.isPending}
+                      disabled={restabelecerMutation.isPending || !justificativaValida(motivo)}
                       className="flex-1 rounded-lg bg-orange-500 text-white text-xs font-medium py-1.5 disabled:opacity-50"
                     >
                       {restabelecerMutation.isPending ? "Restabelecendo…" : "Confirmar"}
