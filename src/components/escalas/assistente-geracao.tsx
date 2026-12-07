@@ -16,6 +16,9 @@ import {
 import { supabaseErrorMessage } from "@/lib/supabase-error";
 import { resolverElegibilidadeFase6c, buscarDecisoesPresenca } from "@/biblioteca/fase6c-geracao";
 import { filtrarElegiveis, type DecisaoPresenca } from "@/biblioteca/elegibilidade-presenca";
+import { buscarUltimaFormacao } from "@/biblioteca/formacao-solene";
+import { useUltimaFormacao } from "@/hooks/use-ultima-formacao";
+import { PainelMissasSolenes } from "@/components/escalas/painel-missas-solenes";
 import {
   computarPlano as computarPlanoPuro,
   type CelebracaoPreview as CelebracaoPreviewPlano,
@@ -449,6 +452,10 @@ export function AssistenteGeracaoEscalas({
   const [sugerirUltimaConfig, setSugerirUltimaConfig] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [membroCardId, setMembroCardId] = useState<string | null>(null);
+  // Pergunta obrigatória antes de gerar: Missas Solenes e "Todos paramentados" conferidos.
+  const [solenesConferidas, setSolenesConferidas] = useState(false);
+  const ultimaFormacaoQ = useUltimaFormacao(open ? paroquiaId : null);
+  const nomesMembros = useMemo(() => Object.fromEntries(membros.map((m) => [m.id, m.nome])), [membros]);
 
   // ── Queries de funções ────────────────────────────────────────────────────
   const mpIds = missasPadrao.map((m) => m.id);
@@ -534,6 +541,7 @@ export function AssistenteGeracaoEscalas({
     if (!open) return;
     setPasso(1);
     setEditandoIdx(null);
+    setSolenesConferidas(false);
     setPreVisualizacao([]);
     setConflitos([]);
     setRelatorio(null);
@@ -753,6 +761,7 @@ export function AssistenteGeracaoEscalas({
     const celebs = calcularCelebracoes();
     setPreVisualizacao(celebs);
     setPaginaAtual(0);
+    setSolenesConferidas(false);
     setPasso(3);
   }
   function avancarParaResumo() {
@@ -771,6 +780,8 @@ export function AssistenteGeracaoEscalas({
     if (erroDadosMotor) throw new Error(erroDadosMotor);
     const ministerioIdsLote = [...new Set(preVisualizacao.flatMap((c) => c.funcoes.map((f) => f.ministerio_id)))];
     const oportunidadesMapBase = await buildOportunidadesMap(supabase as any, paroquiaId, ministerioIdsLote);
+    // Critério das Missas Solenes: lista fresca de presentes na última formação.
+    const ultimaFormacao = await buscarUltimaFormacao(supabase as any, paroquiaId);
     return computarPlanoPuro({
       membros:               membrosFrescos,
       membroMinisterios,
@@ -785,6 +796,7 @@ export function AssistenteGeracaoEscalas({
       regrasEscala:          paroquiaConfig?.regras_escala,
       usaTochas:             paroquiaConfig?.usa_tochas ?? false,
       oportunidadesMapBase,
+      aptosFormacaoSolene:   ultimaFormacao?.presentes,
       atuacaoAcolitoId:      ATUACAO_ACOLITO_ID,
       atuacaoCerimoniarioId: ATUACAO_CERIMONARIO_ID,
     }, preVisualizacao);
@@ -916,6 +928,7 @@ export function AssistenteGeracaoEscalas({
             solene:        cel.solene,
             tem_adoracao:  cel.tem_adoracao,
             tem_bispo:     cel.tem_bispo,
+            todos_paramentados: cel.todos_paramentados ?? false,
             status:        "rascunho",
             created_by:    profileId,
           })
@@ -1177,6 +1190,19 @@ export function AssistenteGeracaoEscalas({
                   </div>
                 ) : (
                   <>
+                    <PainelMissasSolenes
+                      celebracoes={preVisualizacao}
+                      onAlterar={(idx, patch) => {
+                        setPreVisualizacao((prev) => prev.map((c, i) => i === idx ? { ...c, ...patch } : c));
+                        setSimulacao(null);
+                      }}
+                      ultimaFormacao={ultimaFormacaoQ.data}
+                      carregandoFormacao={ultimaFormacaoQ.isLoading}
+                      erroFormacao={ultimaFormacaoQ.error ? (ultimaFormacaoQ.error as Error).message : null}
+                      nomes={nomesMembros}
+                      conferido={solenesConferidas}
+                      onConferido={setSolenesConferidas}
+                    />
                     <div className="space-y-2">
                       {itemsPagina.map((cel, relIdx) => {
                         const absIdx = paginaAtual * PAGE_SIZE + relIdx;
@@ -1184,7 +1210,11 @@ export function AssistenteGeracaoEscalas({
                           <div key={cel._id} className="rounded-xl border border-border bg-card px-4 py-3">
                             <div className="flex items-start gap-2">
                               <div className="flex-1 min-w-0">
-                                <p className="text-sm font-semibold leading-snug">{cel.titulo}</p>
+                                <p className="text-sm font-semibold leading-snug">
+                                  {cel.titulo}
+                                  {(cel.solene || cel.tem_bispo) && <Badge variant="secondary" className="ml-1.5 text-[10px] h-4 px-1.5 align-middle">Solene</Badge>}
+                                  {cel.todos_paramentados && <Badge variant="secondary" className="ml-1 text-[10px] h-4 px-1.5 align-middle">👘 Todos paramentados</Badge>}
+                                </p>
                                 <p className="text-xs text-muted-foreground mt-0.5">
                                   {format(new Date(cel.data + "T00:00:00"), "EEEE, dd/MM/yyyy", { locale: ptBR })}
                                   {cel.hora_inicio && ` · ${cel.hora_inicio.slice(0, 5)}`}
@@ -1652,7 +1682,7 @@ export function AssistenteGeracaoEscalas({
                 disabled={
                   (passo === 1 && !periodoValido) ||
                   (passo === 2 && missasSelecionadas.size === 0) ||
-                  (passo === 3 && preVisualizacao.length === 0)
+                  (passo === 3 && (preVisualizacao.length === 0 || !solenesConferidas))
                 }
                 onClick={() => {
                   if (passo === 1) avancarPara2();
@@ -1809,6 +1839,7 @@ export function AssistenteGeracaoEscalas({
           ministerios={ministerios}
           onSave={(updated) => {
             setPreVisualizacao((prev) => prev.map((c, i) => i === editandoIdx ? updated : c));
+            if (updated.solene !== preVisualizacao[editandoIdx!]?.solene || updated.tem_bispo !== preVisualizacao[editandoIdx!]?.tem_bispo) setSolenesConferidas(false);
             setEditandoIdx(null);
           }}
           onClose={() => setEditandoIdx(null)}

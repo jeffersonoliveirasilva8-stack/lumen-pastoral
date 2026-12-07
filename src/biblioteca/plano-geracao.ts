@@ -15,6 +15,7 @@
 //      chega ao banco.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+import { ehMissaSolene } from "./escala-engine";
 import {
   generateEscalaWithAlertas,
   type AssignmentHistoryEntry,
@@ -81,6 +82,8 @@ export type CelebracaoPreview = {
   funcoes: FuncaoCelebracao[];
   /** true = evento pontual; restrições semanais de dia da semana não se aplicam */
   esporadico?: boolean;
+  /** Toda a pastoral paramentada: ao publicar, todos recebem aviso e confirmam ou recusam com justificativa. */
+  todos_paramentados?: boolean;
 };
 
 export type FuncaoVagaDetalhe = {
@@ -158,6 +161,11 @@ export type EntradaPlano = {
   usaTochas: boolean;
   /** Resultado de buildOportunidadesMap (S2); undefined = S2 indisponível. */
   oportunidadesMapBase?: Map<string, Map<string, OportunidadesMembro>>;
+  /**
+   * Missa Solene: membros com presença confirmada na última formação. Nas celebrações
+   * solenes só eles podem ser escalados. undefined = nenhuma formação registrada (regra desligada).
+   */
+  aptosFormacaoSolene?: string[];
   /** IDs das atuações para agrupar o sumário (opcional). */
   atuacaoAcolitoId?: string;
   atuacaoCerimoniarioId?: string;
@@ -235,6 +243,9 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
     });
   }
   const incompatMap = montarMapaIncompat(incompatibilidades);
+  const aptosSolene = entrada.aptosFormacaoSolene ? new Set(entrada.aptosFormacaoSolene) : undefined;
+  const aptosDaCel = (cel: CelebracaoPreview) =>
+    aptosSolene && ehMissaSolene(cel.tipo, cel.solene, cel.tem_bispo) ? aptosSolene : undefined;
 
   function naoPodeMissaDe(cel: CelebracaoPreview): Set<string> {
     if (cel.esporadico) {
@@ -281,6 +292,7 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
       diasAdjacentes:     engineConfig.impedir_repeticao_seguida ? adjacentes : undefined,
       jaNaCelebracao:     new Set(alocacoesDaCel.map((a) => a.membro_id)),
       incompat:           incompatMap,
+      aptosSolene:        aptosDaCel(cel),
     };
   }
 
@@ -298,8 +310,10 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
   for (const cel of preVisualizacao) {
     const restr = [...naoPodeMissa(cel)].map((mid) => ({ membro_id: mid, data: cel.data }));
     const indispCel = [...indisponibilidades, ...restr];
+    const aptosCel = aptosDaCel(cel);
     for (const m of membrosEfetivos) {
       if (m.suspenso) continue;
+      if (aptosCel && !aptosCel.has(m.id)) continue;
       if (membroEstaBloqueado(m.id, cel.data, indispCel, cel.hora_inicio)) continue;
       const temVinculo = cel.funcoes.some((f) => elegMembro.get(m.id)?.ministerio_ids.includes(f.ministerio_id));
       if (!temVinculo) continue;
@@ -314,7 +328,7 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
   type BatchErEntry = { memberId: string; ministerioId: string; celebracaoId: string };
   const batchErHistory: BatchErEntry[] = [];
 
-  function registrarOportunidadesBatch(celFuncoes: FuncaoCelebracao[], celData: string, indispCel: IndispPlano[], celHoraInicio?: string | null) {
+  function registrarOportunidadesBatch(celFuncoes: FuncaoCelebracao[], celData: string, indispCel: IndispPlano[], celHoraInicio?: string | null, aptos?: ReadonlySet<string>) {
     const funcoesPorMin = new Map<string, FuncaoCelebracao[]>();
     for (const f of celFuncoes) {
       if (!funcoesPorMin.has(f.ministerio_id)) funcoesPorMin.set(f.ministerio_id, []);
@@ -322,6 +336,7 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
     }
     const diaSemana = new Date(celData + "T12:00:00").getDay();
     for (const m of membrosEfetivos) {
+      if (aptos && !aptos.has(m.id)) continue;
       if (membroEstaBloqueado(m.id, celData, indispCel, celHoraInicio)) continue;
       if (m.restricoes_dia_semana?.includes(diaSemana)) continue;
       for (const [ministerioId, funcoes] of funcoesPorMin) {
@@ -415,6 +430,7 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
         tem_bispo:           cel.tem_bispo,
         preferenciaisSolene,
         oportunidadesMap:    oportunidadesMapAjustado,
+        aptosFormacaoSolene: aptosDaCel(cel),
       },
     );
 
@@ -422,7 +438,7 @@ export function computarPlano(entrada: EntradaPlano, preVisualizacao: Celebracao
       batchHistory.push({ memberId: s.membro_id, ministerioId: s.ministerio_id, date: cel.data });
       batchErHistory.push({ memberId: s.membro_id, ministerioId: s.ministerio_id, celebracaoId: cel._id });
     });
-    if (oportunidadesMapBase) registrarOportunidadesBatch(cel.funcoes, cel.data, indisponibilidades, cel.hora_inicio);
+    if (oportunidadesMapBase) registrarOportunidadesBatch(cel.funcoes, cel.data, indisponibilidades, cel.hora_inicio, aptosDaCel(cel));
 
     const funcoesVagas: FuncaoVagaDetalhe[] = resultado.detalhesPorFuncao
       .filter((d) => d.alocados < d.solicitados)

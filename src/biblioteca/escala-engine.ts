@@ -678,6 +678,11 @@ export function alocarMembros(
     ocupadosNoDia?: ReadonlySet<string>;
     /** Membros que marcaram "não posso" nesta missa (bloqueio obrigatório, motivo próprio). */
     naoPodeMissa?: ReadonlySet<string>;
+    /**
+     * Missa Solene: membros com presença confirmada na última formação. Só eles podem
+     * ser escalados quando a celebração é solene. undefined = regra desligada.
+     */
+    aptosSolene?: ReadonlySet<string>;
   },
 ): ResultadoAlocacao {
   const alocacoes:        MembroAlocado[]  = [];
@@ -697,6 +702,7 @@ export function alocarMembros(
     ? new Set(historicoRecente.filter((h) => h.data === ontemStr || h.data === amanhaStr).map((h) => h.membro_id))
     : undefined;
   const ehSolene     = ehMissaSolene(contexto.tipo, contexto.solene, contexto.tem_bispo);
+  const aptosSolene  = ehSolene ? extras?.aptosSolene : undefined;
 
   const { acimaLimiteSemanal, acimaLimiteMensal } = computeLimitePools(membros, historicoRecente, contexto.data, config);
 
@@ -740,10 +746,10 @@ export function alocarMembros(
       continue;
     }
 
-    // modoSolenePrincipal ativa scoring de mérito (S4) apenas para funções com
-    // relevancia='principal' — funções acessórias usam equidade (S2) mesmo em solenidades.
-    // modo_selecao='merito' não bypassa esse critério; relevancia do ministério é decisivo.
-    const modoSolenePrincipal = ehSolene && funcao.relevancia === "principal";
+    // Missa Solene: TODAS as funções são distribuídas por mérito (S4: rodízio de
+    // solenidades + experiência + mérito + presença + formação), decisão da coordenação
+    // em 07/12/2026. Fora das solenes, só funções principais com modo_selecao='merito'.
+    const modoSolenePrincipal = ehSolene;
 
     const preferenciaisDaFuncao = new Set(
       preferenciaisEfetivos
@@ -810,6 +816,7 @@ export function alocarMembros(
         incompat:                  incompatMap,
         ignorarIndisponibilidades,
         duplicidadePermitida:      funcao.duplicidade_permitida,
+        aptosSolene,
       });
       if (motivo) {
         motivos[motivo] = (motivos[motivo] ?? 0) + 1;
@@ -962,7 +969,7 @@ export function alocarMembros(
       const elegOutra = membros.filter((m) => !ja_alocados.has(m.id) && avaliarElegibilidade(m, outra, {
         data: contexto.data, indisponibilidades, ocupadosNoDia: extras?.ocupadosNoDia,
         naoPodeMissa: extras?.naoPodeMissa, diasAdjacentes,
-        jaNaCelebracao: ja_alocados, incompat: incompatMap, ignorarIndisponibilidades,
+        jaNaCelebracao: ja_alocados, incompat: incompatMap, ignorarIndisponibilidades, aptosSolene,
       }) === null);
       if (elegOutra.length <= faltamOutra) elegOutra.forEach((m) => criticos.add(m.id));
     }

@@ -17,6 +17,7 @@ export type MotivoInelegivel =
   | "indisponivel"       // indisponibilidade cadastrada para a data
   | "nao_pode_missa"     // marcou "não posso" nesta missa (membro_missa_restricoes)
   | "suspenso"           // suspenso pela regra de presença (FASE 6C) — nunca escalado
+  | "sem_formacao"       // Missa Solene: não teve presença confirmada na última formação
   | "ja_na_celebracao"   // já ocupa outra função nesta celebração
   | "mesmo_dia"          // já escalado em outra celebração do mesmo dia
   | "dia_adjacente"      // serviu no dia anterior (ou está escalado no dia seguinte)
@@ -29,6 +30,7 @@ export const MOTIVO_INELEGIVEL_LABEL: Record<MotivoInelegivel, string> = {
   indisponivel:     "indisponíveis na data",
   nao_pode_missa:   "marcaram \"não posso\" nesta missa",
   suspenso:         "suspensos",
+  sem_formacao:     "sem presença na última formação (Missa Solene)",
   ja_na_celebracao: "já escalados nesta celebração",
   mesmo_dia:        "já escalados em outra celebração do dia",
   dia_adjacente:    "serviram no dia anterior ou servem no seguinte",
@@ -75,6 +77,12 @@ export type ContextoElegibilidade = {
   ignorarIndisponibilidades?: boolean;
   /** Função aceita o mesmo membro em mais de uma função desta celebração. */
   duplicidadePermitida?: boolean;
+  /**
+   * Missa Solene: só podem ser escalados os membros com presença confirmada pela
+   * coordenação na última formação. Preencher SOMENTE quando a celebração é solene;
+   * undefined = regra não se aplica.
+   */
+  aptosSolene?: ReadonlySet<string>;
 };
 
 /**
@@ -110,6 +118,7 @@ export function avaliarElegibilidade(
     if (!funcao.atuacoes_exigidas.some((a) => at.includes(a))) return "atuacao";
   }
   if (membro.suspenso) return "suspenso";
+  if (ctx.aptosSolene && !ctx.aptosSolene.has(membro.id)) return "sem_formacao";
   if (!ctx.ignorarIndisponibilidades) {
     if (estaIndisponivelNaData(membro.id, ctx.data, ctx.indisponibilidades)) return "indisponivel";
     if (ctx.naoPodeMissa?.has(membro.id)) return "nao_pode_missa";
