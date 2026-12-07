@@ -10,6 +10,9 @@ import {
   CheckCheck, XCircle,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
+import {
+  ConfirmarListaPresenca, MateriaisFormacao, RelatorioPresencaFormacao, useFormacaoDetalhe,
+} from "@/components/formacoes/formacao-detalhes";
 import { supabase } from "@/integrations/supabase/client";
 import { supabaseErrorMessage } from "@/lib/supabase-error";
 import { Button } from "@/components/ui/button";
@@ -271,10 +274,10 @@ function RouteComponent() {
           const horaEvento = payload.data_inicio.slice(11, 16);
           const notifs = membrosParaConvidar.map((m) => ({
             paroquia_id: pid,
-            membro_id: m.id,
+            destinatario_id: m.id,
             titulo: `📅 ${payload.titulo}`,
             mensagem: `Você foi convidado para: ${payload.titulo}${payload.local ? ` — ${payload.local}` : ""}. Data: ${format(parseISO(dataEvento), "dd/MM/yyyy", { locale: ptBR })}${horaEvento && horaEvento !== "00:00" ? ` às ${horaEvento}` : ""}.`,
-            tipo: "info",
+            tipo: "aviso",
             lida: false,
             apenas_admin: false,
             link_referencia: "/portal-membro/eventos",
@@ -677,6 +680,7 @@ type PresencaRow = {
   email: string | null;
   presente: boolean | null;
   confirmado: boolean;
+  justificativa: string | null;
 };
 
 type MembroPicker = { id: string; nome: string };
@@ -694,6 +698,9 @@ function PresencaSheet({
   const [adicionandoMembros, setAdicionandoMembros] = useState(false);
   const [membrosBuscados, setMembrosBuscados] = useState<MembroPicker[]>([]);
   const [notificando, setNotificando] = useState(false);
+  const [aba, setAba] = useState<"presenca" | "materiais" | "relatorio">("presenca");
+  const { data: detalhe, refetch: refetchDetalhe } = useFormacaoDetalhe(evento?.id);
+  const listaConfirmada = !!detalhe?.presenca_confirmada_em;
 
   const { data: lista = [], isLoading, refetch } = useQuery<PresencaRow[]>({
     queryKey: ["presencas-evento-detalhe", evento?.id],
@@ -701,7 +708,7 @@ function PresencaSheet({
     queryFn: async () => {
       const { data, error } = await anyDb
         .from("presencas_eventos")
-        .select("id, membro_id, presente, confirmado_pelo_membro, membros(nome, email)")
+        .select("id, membro_id, presente, confirmado_pelo_membro, justificativa, membros(nome, email)")
         .eq("evento_id", evento!.id)
         .order("confirmado_pelo_membro", { ascending: false })
         .order("presente", { ascending: false, nullsFirst: false });
@@ -713,6 +720,7 @@ function PresencaSheet({
         email: r.membros?.email ?? null,
         presente: r.presente,
         confirmado: r.confirmado_pelo_membro === true,
+        justificativa: r.justificativa ?? null,
       }));
     },
   });
@@ -724,10 +732,11 @@ function PresencaSheet({
 
   // Marcação de presença pelo admin (sacristia)
   async function marcarPresenca(presencaId: string, presente: boolean | null) {
-    await anyDb
+    const { error } = await anyDb
       .from("presencas_eventos")
       .update({ presente })
       .eq("id", presencaId);
+    if (error) toast.error(supabaseErrorMessage(error));
     refetch();
   }
 
@@ -770,10 +779,10 @@ function PresencaSheet({
       // Push notifications
       const notifs = lista.map((r) => ({
         paroquia_id: paroquiaId,
-        membro_id: r.membro_id,
+        destinatario_id: r.membro_id,
         titulo: `📅 ${evento.titulo}`,
         mensagem: `Você foi convidado para: ${evento.titulo}${evento.local ? ` — ${evento.local}` : ""}. Data: ${format(parseISO(dataEvento), "dd/MM/yyyy")}${hora && hora !== "00:00" ? ` às ${hora}` : ""}.`,
-        tipo: "info",
+        tipo: "aviso",
         lida: false,
         apenas_admin: false,
         link_referencia: "/portal-membro/eventos",
@@ -811,6 +820,7 @@ function PresencaSheet({
     setBusca("");
     setAdicionandoMembros(false);
     setMembrosBuscados([]);
+    setAba("presenca");
     onClose();
   }
 
@@ -828,7 +838,59 @@ function PresencaSheet({
           )}
         </SheetHeader>
 
+        <div className="flex gap-1 px-4 pt-3">
+          {([
+            ["presenca", "Presença"],
+            ["materiais", "Materiais e conteúdo"],
+            ["relatorio", "Relatório"],
+          ] as const).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setAba(k)}
+              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                aba === k ? "bg-primary text-primary-foreground border-primary" : "border-border bg-background hover:bg-accent"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {aba === "materiais" && (
+          <div className="flex-1 overflow-y-auto px-4 py-4">
+            {detalhe
+              ? <MateriaisFormacao evento={detalhe} onChange={() => refetchDetalhe()} />
+              : <div className="flex justify-center py-10"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>}
+          </div>
+        )}
+
+        {aba === "relatorio" && (
+          <div className="flex-1 overflow-y-auto px-4 py-4">
+            {detalhe
+              ? <RelatorioPresencaFormacao
+                  evento={detalhe}
+                  paroquiaNome={paroquiaNome}
+                  pessoas={lista.map((r) => ({ membro_id: r.membro_id, nome: r.nome, presente: r.presente, justificativa: r.justificativa }))}
+                />
+              : <div className="flex justify-center py-10"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>}
+          </div>
+        )}
+
+        {aba === "presenca" && (
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+          {detalhe && !evento?.escala_id && (
+            <ConfirmarListaPresenca
+              evento={detalhe}
+              pendentes={lista.filter((r) => r.presente === null).length}
+              onChange={() => { refetchDetalhe(); refetch(); }}
+            />
+          )}
+          {listaConfirmada && (
+            <p className="text-[10px] text-muted-foreground -mt-3">
+              Você ainda pode corrigir presenças; a confirmação continua valendo.
+            </p>
+          )}
           {isLoading ? (
             <div className="flex justify-center py-10"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
           ) : (
@@ -971,6 +1033,7 @@ function PresencaSheet({
             </>
           )}
         </div>
+        )}
       </SheetContent>
     </Sheet>
   );
