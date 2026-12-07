@@ -22,6 +22,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useRankingTop } from "@/lib/ranking";
 import { useLiturgiaHoje } from "@/hooks/use-liturgia";
 import { Badge } from "@/components/ui/badge";
+import { garantirAtribuicoesValidas } from "@/biblioteca/validacao-atribuicao";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -1081,6 +1082,13 @@ function DashboardPage() {
     mutationFn: async (novoMembroId: string) => {
       if (!substituicaoTarget) return;
       const { atribuicaoId, escalaId, ministerioId } = substituicaoTarget;
+      // Regra central com dados frescos antes de trocar (suspensão, atuação, indisponibilidade…)
+      if (!profile?.paroquia_id) throw new Error("Paróquia não identificada.");
+      const { data: escalaAlvo, error: escErr } = await (supabase as any).from("escalas")
+        .select("id, data, hora_inicio, ignorar_indisponibilidades").eq("id", escalaId).single();
+      if (escErr || !escalaAlvo) throw new Error("Escala não encontrada para validar a substituição.");
+      await garantirAtribuicoesValidas(supabase as any, profile.paroquia_id, escalaAlvo,
+        [{ membro_id: novoMembroId, ministerio_id: ministerioId }], { removerIds: [atribuicaoId] });
       await supabase.from("escala_membros").delete().eq("id", atribuicaoId);
       await (supabase as any).from("escala_membros").upsert({
         escala_id: escalaId,
@@ -1098,7 +1106,7 @@ function DashboardPage() {
       setSubstituicaoTarget(null);
       toast.success("Membro substituído com sucesso.");
     },
-    onError: () => toast.error("Erro ao substituir membro."),
+    onError: (e: unknown) => toast.error(e instanceof Error && e.message ? e.message : "Erro ao substituir membro."),
   });
 
   const candidatarMutation = useMutation({

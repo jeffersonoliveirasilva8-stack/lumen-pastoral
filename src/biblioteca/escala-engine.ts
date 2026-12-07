@@ -4,6 +4,13 @@
 // Dois modos de scoring: equidade (escalas comuns) e mérito+rodízio (solenidades/funções principais).
 // ═══════════════════════════════════════════════════════════════════════════════
 
+import {
+  avaliarElegibilidade,
+  descreverExclusoes,
+  estaIndisponivelNaData,
+  type MotivoInelegivel,
+} from "./elegibilidade-escala";
+
 // ── Tipos públicos ────────────────────────────────────────────────────────────
 
 export type MembroEngine = {
@@ -23,17 +30,18 @@ export type MembroEngine = {
   taxa_presenca?: number;
   /** Número de formações/compromissos pastorais com presença confirmada nos últimos 6 meses. */
   formacao_participacoes?: number;
-  /** Suspenso pela regra de presença (FASE 6C): só é escalado em último recurso, se a vaga ficaria vazia. */
+  /** Suspenso pela regra de presença (FASE 6C): nunca é escalado pelo motor. */
   suspenso?: boolean;
 };
 
 export type IndisponibilidadeEngine = {
   membro_id: string;
   data: string;
-  tipo?: string;
+  tipo?: string | null;
   hora_inicio?: string | null;
   hora_fim?: string | null;
   data_fim?: string | null;
+  cancelada?: boolean | null;
 };
 
 export type FuncaoNecessaria = {
@@ -173,6 +181,10 @@ export type InsightFuncao = {
     acima_limite: number;
     solenidade_recente: number; // de-priorizado (serviu na última solenidade)
     intervalo_minimo: number;   // serviu dentro do intervalo_minimo_dias (pool5, soft)
+    suspenso?: number;          // suspenso pela regra de presença (nunca escalado)
+    mesmo_dia?: number;         // já escalado em outra celebração do mesmo dia
+    dia_adjacente?: number;     // serviu no dia anterior / escalado no seguinte (repetição consecutiva)
+    incompativel?: number;      // incompatível com alguém já escalado nesta celebração
   };
   top_candidatos: InsightCandidato[];
   escolhidos: InsightCandidato[];
@@ -257,13 +269,7 @@ function estaIndisponivel(
   data: string,
   indisponibilidades: IndisponibilidadeEngine[],
 ): boolean {
-  return indisponibilidades.some((i) => {
-    if (i.membro_id !== membro_id) return false;
-    if (i.tipo === "intervalo" && i.data_fim) {
-      return data >= i.data && data <= i.data_fim;
-    }
-    return i.data === data;
-  });
+  return estaIndisponivelNaData(membro_id, data, indisponibilidades);
 }
 
 function ehDomingo(data: string): boolean {
@@ -299,6 +305,7 @@ export function isApto(
   atuacoes_exigidas?: string[],
 ): boolean {
   if (!membro.ativo) return false;
+  if (membro.suspenso) return false;
   if (!membro.ministerio_ids.includes(ministerio_id)) return false;
   if (ja_alocados.has(membro.id)) return false;
   if (estaIndisponivel(membro.id, data, indisponibilidades)) return false;
@@ -666,6 +673,12 @@ export function alocarMembros(
   incompatMap?: Map<string, Set<string>>,
   ignorarIndisponibilidades = false,
   oportunidadesMap?: Map<string, Map<string, OportunidadesMembro>>,
+  extras?: {
+    /** Membros já escalados em OUTRA celebração do mesmo dia (bloqueio obrigatório). */
+    ocupadosNoDia?: ReadonlySet<string>;
+    /** Membros que marcaram "não posso" nesta missa (bloqueio obrigatório, motivo próprio). */
+    naoPodeMissa?: ReadonlySet<string>;
+  },
 ): ResultadoAlocacao {
   const alocacoes:        MembroAlocado[]  = [];
   const alertas:          string[]         = [];
@@ -677,6 +690,12 @@ export function alocarMembros(
   const dataJanelaHist = somarDias(contexto.data, -CAP_HIST_JANELA_DIAS);
   const stats         = computeGrupoStats(membros, historicoRecente, data30dAtras, contexto.data, dataJanelaHist);
   const ontemStr     = somarDias(contexto.data, -1);
+  const amanhaStr    = somarDias(contexto.data, 1);
+  // Repetição consecutiva (regra da paróquia): obrigatória. Bloqueia quem serviu ontem e
+  // quem já está escalado amanhã (escalas futuras que já existem no histórico).
+  const diasAdjacentes: Set<string> | undefined = config?.impedir_repeticao_seguida
+    ? new Set(historicoRecente.filter((h) => h.data === ontemStr || h.data === amanhaStr).map((h) => h.membro_id))
+    : undefined;
   const ehSolene     = ehMissaSolene(contexto.tipo, contexto.solene, contexto.tem_bispo);
 
   const { acimaLimiteSemanal, acimaLimiteMensal } = computeLimitePools(membros, historicoRecente, contexto.data, config);
@@ -708,7 +727,7 @@ export function alocarMembros(
   let mascGlobal = 0;
   let femGlobal  = 0;
 
-  for (const funcao of funcoesOrdenadas) {
+  for (const [idxFuncao, funcao] of funcoesOrdenadas.entries()) {
     const jaNestaFuncao = alocacoes.filter((a) => a.ministerio_id === funcao.ministerio_id).length;
     let vagas = funcao.quantidade - jaNestaFuncao;
     if (vagas <= 0) {
@@ -733,7 +752,9 @@ export function alocarMembros(
     );
 
     // Contadores de exclusão
-    const excluidos = { sem_vinculo: 0, indisponibilidade: 0, dia_semana: 0, funcao_nao_pode: 0, atuacao: 0, ja_alocado: 0, acima_limite: 0, solenidade_recente: 0, intervalo_minimo: 0 };
+    const excluidos = { sem_vinculo: 0, indisponibilidade: 0, dia_semana: 0, funcao_nao_pode: 0, atuacao: 0, ja_alocado: 0, acima_limite: 0, solenidade_recente: 0, intervalo_minimo: 0, suspenso: 0, mesmo_dia: 0, dia_adjacente: 0, incompativel: 0 };
+    // Contagem por motivo obrigatório (regra central) — usada para explicar vagas vazias.
+    const motivos: Partial<Record<MotivoInelegivel, number>> = {};
 
     // ── Separação em pools progressivos ─────────────────────────────────────
     // Pool 1: apto + abaixo de ambos os limites + não alocado
@@ -748,7 +769,6 @@ export function alocarMembros(
     const pool3: MembroEngine[] = [];
     const pool4: MembroEngine[] = []; // multi-função (duplicidade)
     const pool5: MembroEngine[] = []; // intervalo mínimo violado (alerta ao coordenador)
-    const pool6: MembroEngine[] = []; // suspensos (FASE 6C): último recurso, só se a vaga ficaria vazia
 
     // Última solenidade da pastoral (qualquer função) — base para rodízio entre solenidades.
     // Usa tipo_evento='solene' para distinguir de escalas comuns.
@@ -779,27 +799,32 @@ export function alocarMembros(
       : new Set<string>();
 
     for (const m of membros) {
-      if (!m.ministerio_ids.includes(funcao.ministerio_id)) { excluidos.sem_vinculo++; continue; }
-      if (m.funcoes_nao_pode_ids?.includes(funcao.ministerio_id)) { excluidos.funcao_nao_pode++; continue; }
-      if (incompatMap?.has(m.id) && [...ja_alocados].some((id) => incompatMap.get(m.id)!.has(id))) { excluidos.funcao_nao_pode++; continue; }
-      if (funcao.atuacoes_exigidas?.length && !funcao.atuacoes_exigidas.some((a) => (m.atuacao_ids ?? []).includes(a))) { excluidos.atuacao++; continue; }
-      // Restrição por dia da semana: tratada como penalidade de score em calcularScore(),
-      // não como exclusão. Membro permanece em Pool1 mas ranqueia abaixo de candidatos livres.
-      // Evita que membro fique com 0 escalas no mês inteiro por ter só um dia disponível.
-      const restritoPorDia = m.restricoes_dia_semana?.includes(getDiaSemana(contexto.data));
-      // Indisponibilidade de data específica registrada manualmente — controlada pelo toggle ignorarIndisponibilidades.
-      if (!ignorarIndisponibilidades && estaIndisponivel(m.id, contexto.data, indisponibilidades)) { excluidos.indisponibilidade++; continue; }
-      // Suspenso pela regra de presença: nunca entra nos pools normais; só em último recurso (pool 6).
-      if (m.suspenso) {
-        if (!ja_alocados.has(m.id)) pool6.push(m);
+      // Restrições OBRIGATÓRIAS: regra central, a mesma usada pela cobertura mínima e pela validação final.
+      const motivo = avaliarElegibilidade(m, funcao, {
+        data:                      contexto.data,
+        indisponibilidades,
+        ocupadosNoDia:             extras?.ocupadosNoDia,
+        naoPodeMissa:              extras?.naoPodeMissa,
+        diasAdjacentes,
+        jaNaCelebracao:            ja_alocados,
+        incompat:                  incompatMap,
+        ignorarIndisponibilidades,
+        duplicidadePermitida:      funcao.duplicidade_permitida,
+      });
+      if (motivo) {
+        motivos[motivo] = (motivos[motivo] ?? 0) + 1;
+        if (motivo === "sem_vinculo") excluidos.sem_vinculo++;
+        else if (motivo === "funcao_nao_pode") excluidos.funcao_nao_pode++;
+        else if (motivo === "atuacao") excluidos.atuacao++;
+        else if (motivo === "suspenso") excluidos.suspenso++;
+        else if (motivo === "mesmo_dia") excluidos.mesmo_dia++;
+        else if (motivo === "dia_adjacente") excluidos.dia_adjacente++;
+        else if (motivo === "incompativel") excluidos.incompativel++;
+        else if (motivo === "ja_na_celebracao") excluidos.ja_alocado++;
+        else excluidos.indisponibilidade++;
         continue;
       }
-      if (config?.impedir_repeticao_seguida) {
-        if (historicoRecente.some((h) => h.membro_id === m.id && h.data === ontemStr)) {
-          excluidos.indisponibilidade++;
-          continue;
-        }
-      }
+      // Restrição por dia da semana: preferência (penalidade de score em calcularScore()), não exclusão.
       if (config?.intervalo_minimo_dias && config.intervalo_minimo_dias > 0) {
         const limite = somarDias(contexto.data, -config.intervalo_minimo_dias);
         if (historicoRecente.some((h) => h.membro_id === m.id && h.data >= limite && h.data < contexto.data)) {
@@ -923,7 +948,26 @@ export function alocarMembros(
     const scored3  = scorePool(pool3, true);
     const scored4  = scorePool(pool4, true);
     const scored5  = scorePool(pool5, true); // intervalo mínimo violado
-    const scored6  = scorePool(pool6, true); // suspensos (último recurso)
+
+    // ── Escassez real nas próximas funções desta celebração ──────────────────
+    // Um candidato é "crítico" quando é indispensável para uma função ainda não
+    // processada: sem ele, essa função ficaria com menos elegíveis do que vagas.
+    // Críticos vão para o fim da fila (depois dos não críticos dos pools 1–4),
+    // para que a escolha desta função não esvazie a próxima (ex.: Ce. Padre
+    // consumir o único cerimoniário possível de Ce. Leitores).
+    const criticos = new Set<string>();
+    for (const outra of funcoesOrdenadas.slice(idxFuncao + 1)) {
+      const faltamOutra = outra.quantidade - alocacoes.filter((a) => a.ministerio_id === outra.ministerio_id).length;
+      if (faltamOutra <= 0) continue;
+      const elegOutra = membros.filter((m) => !ja_alocados.has(m.id) && avaliarElegibilidade(m, outra, {
+        data: contexto.data, indisponibilidades, ocupadosNoDia: extras?.ocupadosNoDia,
+        naoPodeMissa: extras?.naoPodeMissa, diasAdjacentes,
+        jaNaCelebracao: ja_alocados, incompat: incompatMap, ignorarIndisponibilidades,
+      }) === null);
+      if (elegOutra.length <= faltamOutra) elegOutra.forEach((m) => criticos.add(m.id));
+    }
+    const naoCritico = (s: ReturnType<typeof scorePool>) => s.filter((c) => !criticos.has(c.membro.id));
+    const critico    = (s: ReturnType<typeof scorePool>) => s.filter((c) => criticos.has(c.membro.id));
 
     // Contadores por função (para alerta de proporção e atualização do global)
     const totalVagasFuncao = vagas;
@@ -932,7 +976,15 @@ export function alocarMembros(
 
     // Seleção progressiva: ordena por gênero com contadores GLOBAIS (inclui funções já
     // processadas) para evitar que funções de 1 vaga sempre priorizem o mesmo gênero.
-    for (const [poolIdx, scored] of [[0, scored1], [1, scored1b], [2, scored2], [3, scored3], [4, scored4], [5, scored5], [6, scored6]] as const) {
+    // Suspensos nunca entram (regra central). Ordem: não críticos dos pools 1–4, críticos
+    // dos pools 1–4, depois o intervalo mínimo (pool 5, com alerta). Sem críticos, a ordem é
+    // exatamente a dos pools 1 → 5.
+    const filaPools: Array<readonly [number, ReturnType<typeof scorePool>]> = [
+      [0, naoCritico(scored1)], [1, naoCritico(scored1b)], [2, naoCritico(scored2)], [3, naoCritico(scored3)], [4, naoCritico(scored4)],
+      [0, critico(scored1)],    [1, critico(scored1b)],    [2, critico(scored2)],    [3, critico(scored3)],    [4, critico(scored4)],
+      [5, naoCritico(scored5)], [5, critico(scored5)],
+    ];
+    for (const [poolIdx, scored] of filaPools) {
       if (vagas <= 0) break;
       const ordenados = ordenarPorGenero(
         scored as ReturnType<typeof scorePool>,
@@ -942,7 +994,8 @@ export function alocarMembros(
       );
 
       const aprovados: typeof ordenados = [];
-      const aprovadosIds = new Set<string>();
+      // Incompatibilidade conferida contra TODOS os já escolhidos nesta função (todos os pools).
+      const aprovadosIds = new Set<string>(selecionados.map((s) => s.membro.id));
 
       for (const c of ordenados) {
         if (aprovados.length >= vagas) break;
@@ -955,12 +1008,6 @@ export function alocarMembros(
           if (poolIdx === 1 && modoSolenePrincipal) {
             alertas.push(
               `ℹ "${funcao.ministerio_nome}": ${c.membro.nome} escalado mesmo tendo servido na última solenidade (rodízio esgotado).`,
-            );
-          }
-          // Pool 6: suspenso pela regra de presença, escalado só para não deixar a vaga vazia
-          if (poolIdx === 6) {
-            alertas.push(
-              `⚠ "${funcao.ministerio_nome}": ${c.membro.nome} está suspenso pela regra de presença, mas foi escalado para não deixar a vaga vazia. Confirme com a coordenação.`,
             );
           }
           // Pool 5: emite alerta individualizado por membro alocado com intervalo violado
@@ -1072,12 +1119,13 @@ export function alocarMembros(
       const totalComVinculo = membros.filter((m) => m.ministerio_ids.includes(funcao.ministerio_id)).length;
       if (totalComVinculo === 0) {
         motivoVazio = `Nenhum membro possui vínculo com esta função`;
-      } else if (excluidos.indisponibilidade >= totalComVinculo) {
-        motivoVazio = `Todos os ${totalComVinculo} membros desta função estão indisponíveis`;
       } else if (excluidos.atuacao >= totalComVinculo) {
         motivoVazio = "Nenhum membro tem a atuação exigida";
       } else {
-        motivoVazio = `${faltando} vaga(s) em aberto — candidatos insuficientes`;
+        // Motivo explícito: quantos dos membros com vínculo caíram em cada restrição obrigatória.
+        const detalhe = descreverExclusoes(motivos);
+        motivoVazio = `Nenhum candidato elegível entre os ${totalComVinculo} com vínculo` +
+          (detalhe ? ` (${detalhe})` : " (todos já escalados ou incompatíveis)");
       }
       alertas.push(`⚠ Faltam ${faltando} para "${funcao.ministerio_nome}": ${motivoVazio}.`);
     }

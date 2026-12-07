@@ -71,6 +71,9 @@ export const Route = createFileRoute("/_authenticated/escalas")({
 });
 
 import { nomeExibicao } from "@/lib/nome";
+import { buscarTodasPaginas } from "@/lib/supabase-paginacao";
+import { garantirAtribuicoesValidas } from "@/biblioteca/validacao-atribuicao";
+import { buscarDecisoesPresenca } from "@/biblioteca/fase6c-geracao";
 import { AssistenteGeracaoEscalas } from "@/components/escalas/assistente-geracao";
 import { EscalaPreviewPanel } from "@/components/escalas/escala-preview-panel";
 
@@ -132,7 +135,7 @@ type Membro = {
   prioridade_escala: string;
   taxa_presenca?: number;
   formacao_participacoes?: number;
-  /** Suspenso pela regra de presença (FASE 6C): aparece na lista manual como "Indisponível", e o motor só o usa em último recurso. */
+  /** Suspenso pela regra de presença (FASE 6C): aparece na lista manual como "Indisponível", e o motor nunca o escala. */
   suspenso?: boolean;
 };
 
@@ -302,16 +305,18 @@ function EscalasPage() {
     },
   });
 
-  const { data: membros = [] } = useQuery({
+  const { data: membros = [], error: erroMembros } = useQuery({
     queryKey: ["membros-ativos", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      // Paginado: o Supabase corta em Max rows (1000) sem aviso.
+      const data = await buscarTodasPaginas<any>(() => (supabase as any)
         .from("membros")
         .select("id, nome, telefone, email, score, forcar_escalacao_solene, restricoes_dia_semana, sexo, prioridade_escala")
         .eq("paroquia_id", profile!.paroquia_id!)
         .eq("ativo", true)
-        .order("nome");
+        .order("nome")
+        .order("id"), { contexto: "Membros ativos" });
       return ((data ?? []) as unknown[]).map((m: any) => ({
         ...m,
         restricoes_dia_semana: m.restricoes_dia_semana ?? [],
@@ -334,17 +339,18 @@ function EscalasPage() {
   });
 
   // ── Carregar atuações dos membros (para usar no motor) ───────────────────
-  const { data: membroAtuacoes = {} } = useQuery({
+  const { data: membroAtuacoes = {}, error: erroAtuacoes } = useQuery({
     queryKey: ["membro-atuacoes-map", profile?.paroquia_id, membros.length],
     enabled: !!profile?.paroquia_id && membros.length > 0,
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      const data = await buscarTodasPaginas<{ id: string; membro_id: string; atuacao_id: string }>(() => (supabase as any)
         .from("membro_atuacoes")
-        .select("membro_id, atuacao_id")
+        .select("id, membro_id, atuacao_id")
         .in(
           "membro_id",
           membros.map((m) => m.id)
-        );
+        )
+        .order("id"), { contexto: "Atuações dos membros" });
       const map: Record<string, string[]> = {};
       (data ?? []).forEach((r: { membro_id: string; atuacao_id: string }) => {
         if (!map[r.membro_id]) map[r.membro_id] = [];
@@ -434,17 +440,18 @@ function EscalasPage() {
     },
   });
 
-  const { data: membroMinisterios = {} } = useQuery({
+  const { data: membroMinisterios = {}, error: erroVinculos } = useQuery({
     queryKey: ["membro-ministerios-map", profile?.paroquia_id, membros.length],
     enabled: !!profile?.paroquia_id && membros.length > 0,
     queryFn: async () => {
-      const { data } = await supabase
+      const data = await buscarTodasPaginas<{ id: string; membro_id: string; ministerio_id: string }>(() => (supabase as any)
         .from("membro_ministerios")
-        .select("membro_id, ministerio_id")
+        .select("id, membro_id, ministerio_id")
         .in(
           "membro_id",
           membros.map((m) => m.id)
-        );
+        )
+        .order("id"), { contexto: "Vínculos de função" });
       const map: Record<string, string[]> = {};
       (data ?? []).forEach((r) => {
         if (!map[r.ministerio_id]) map[r.ministerio_id] = [];
@@ -454,52 +461,58 @@ function EscalasPage() {
     },
   });
 
-  const { data: preferenciaisSolene = [] } = useQuery({
+  const { data: preferenciaisSolene = [], error: erroPreferenciais } = useQuery({
     queryKey: ["preferencias-solene", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      return await buscarTodasPaginas<{ ministerio_id: string; membro_id: string }>(() => (supabase as any)
         .from("membro_ministerios")
-        .select("ministerio_id, membro_id")
+        .select("id, ministerio_id, membro_id")
         .eq("preferencial_solene", true)
-        .in("membro_id", membros.map((m) => m.id));
-      return (data ?? []) as { ministerio_id: string; membro_id: string }[];
+        .in("membro_id", membros.map((m) => m.id))
+        .order("id"), { contexto: "Preferenciais em solenidades" });
     },
   });
 
-  const { data: assignmentHistory = [] } = useQuery<AssignmentHistoryEntry[]>({
+  const { data: assignmentHistory = [], error: erroHistorico } = useQuery<AssignmentHistoryEntry[]>({
     queryKey: ["escala-historico", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
       const sixMonthsAgo = format(subMonths(new Date(), 6), "yyyy-MM-dd");
-      const twoWeeksAhead = format(addDays(new Date(), 14), "yyyy-MM-dd");
+      // Escalas futuras já criadas entram no histórico para as regras obrigatórias
+      // (mesmo dia / dias seguidos). 90 dias cobre qualquer período de geração usual;
+      // no cálculo de nota só contam datas anteriores à celebração.
+      const futuroLimite = format(addDays(new Date(), 90), "yyyy-MM-dd");
 
-      // 1. Presenças confirmadas (historico_participacoes)
-      const { data: hist } = await (supabase as any)
+      // 1. Presenças confirmadas (historico_participacoes) — paginado (passa de 1000 linhas)
+      const hist = await buscarTodasPaginas<any>(() => (supabase as any)
         .from("historico_participacoes")
-        .select("membro_id, ministerio_id, data, tipo_evento")
+        .select("id, membro_id, ministerio_id, data, tipo_evento, escala_id")
         .eq("paroquia_id", profile!.paroquia_id!)
         .in("presenca", ["presente", "atrasado"])
         .gte("data", sixMonthsAgo)
-        .lte("data", twoWeeksAhead);
+        .lte("data", futuroLimite)
+        .order("id"), { contexto: "Histórico de presenças" });
 
       // 2. Atribuições em escala_membros (passadas não confirmadas + futuras próximas)
       // Necessário para o motor ver: (a) escalas da semana passada sem presença registrada
       // e (b) escalas futuras já criadas para a mesma semana (evita dupla-escalação).
-      const { data: emData } = await (supabase as any)
+      const emData = await buscarTodasPaginas<any>(() => (supabase as any)
         .from("escala_membros")
-        .select("membro_id, ministerio_id, escalas!inner(data, paroquia_id)")
+        .select("id, membro_id, ministerio_id, escala_id, escalas!inner(data, paroquia_id)")
         .eq("escalas.paroquia_id", profile!.paroquia_id!)
         .gte("escalas.data", sixMonthsAgo)
-        .lte("escalas.data", twoWeeksAhead)
+        .lte("escalas.data", futuroLimite)
         .in("status", ["pendente", "confirmado", "presente", "atrasado", "justificou"])
-        .eq("ativo", true);
+        .eq("ativo", true)
+        .order("id"), { contexto: "Histórico de escalas" });
 
       const fromHist: AssignmentHistoryEntry[] = (hist ?? []).map((row: any) => ({
         memberId:     row.membro_id,
         ministerioId: row.ministerio_id,
         date:         row.data,
         tipoEvento:   row.tipo_evento ?? null,
+        escalaId:     row.escala_id ?? null,
       }));
 
       const fromEm: AssignmentHistoryEntry[] = (emData ?? [])
@@ -508,6 +521,7 @@ function EscalasPage() {
           memberId:     row.membro_id,
           ministerioId: row.ministerio_id,
           date:         row.escalas.data,
+          escalaId:     row.escala_id ?? null,
         }));
 
       // Deduplica por memberId+ministerioId+date
@@ -530,13 +544,16 @@ function EscalasPage() {
     queryFn: async () => {
       const sixMonthsAgo = format(subMonths(new Date(), 6), "yyyy-MM-dd") + "T00:00:00";
       // Join: formacoes_eventos → presencas_eventos. Filtramos por paroquia e data_inicio no lado pai.
-      const { data, error } = await supabase
-        .from("formacoes_eventos")
-        .select("presencas_eventos!inner(membro_id)")
-        .eq("paroquia_id", profile!.paroquia_id!)
-        .gte("data_inicio", sixMonthsAgo)
-        .eq("presencas_eventos.presente", true);
-      if (error) { console.warn("[formacaoParticipacoes]", error.message); return {}; }
+      let data: any[];
+      try {
+        data = await buscarTodasPaginas<any>(() => (supabase as any)
+          .from("formacoes_eventos")
+          .select("id, presencas_eventos!inner(membro_id)")
+          .eq("paroquia_id", profile!.paroquia_id!)
+          .gte("data_inicio", sixMonthsAgo)
+          .eq("presencas_eventos.presente", true)
+          .order("id"), { contexto: "Formações" });
+      } catch (e) { console.warn("[formacaoParticipacoes]", (e as Error).message); return {}; }
       const map: Record<string, number> = {};
       for (const evento of (data ?? [])) {
         for (const pe of (evento.presencas_eventos as { membro_id: string }[])) {
@@ -578,17 +595,13 @@ function EscalasPage() {
   }, [membros, assignmentHistory, formacaoParticipacoes]);
 
   // FASE 6C: decisões ativas de elegibilidade (suspensos e em imunidade)
-  const { data: decisoesElegibilidade = [] } = useQuery<DecisaoPresenca[]>({
+  const { data: decisoesElegibilidade = [], error: erroDecisoes } = useQuery<DecisaoPresenca[]>({
     queryKey: ["elegibilidade-presenca", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     staleTime: 2 * 60 * 1000,
     queryFn: async () => {
-      const { data, error } = await (supabase as any).rpc(
-        "coord_get_elegibilidade_presenca",
-        { p_paroquia_id: profile!.paroquia_id! },
-      );
-      if (error) { console.warn("[elegibilidade-presenca]", error.message); return []; }
-      return (data ?? []) as DecisaoPresenca[];
+      // Sem fallback silencioso: lista vazia faria suspensos parecerem elegíveis.
+      return await buscarDecisoesPresenca(supabase as any, profile!.paroquia_id!);
     },
   });
 
@@ -597,7 +610,7 @@ function EscalasPage() {
     () => filtrarElegiveis(membrosEnriquecidos, decisoesElegibilidade),
     [membrosEnriquecidos, decisoesElegibilidade],
   );
-  // Suspensos continuam na lista (marcados): o assistente/detalhe os usam só em último recurso
+  // Suspensos continuam na lista (marcados): o motor nunca os escala; a inclusão manual
   // e a inclusão manual os mostra como "Indisponíveis", para a coordenação poder escalá-los.
   const membrosElegiveis = useMemo<Membro[]>(
     () => [...membrosElegiveisBase, ...membrosSuspensosBase.map((m) => ({ ...m, suspenso: true }))],
@@ -650,58 +663,65 @@ function EscalasPage() {
     },
   });
 
-  const { data: indisponibilidades = [] } = useQuery<IndispRow[]>({
+  const { data: indisponibilidades = [], error: erroIndisp } = useQuery<IndispRow[]>({
     queryKey: ["indisponibilidades", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
-      const { data } = await supabase
+      // Paginado: 813 linhas em 04/12/2026 e crescendo (sem filtro de data).
+      const data = await buscarTodasPaginas<any>(() => (supabase as any)
         .from("indisponibilidades")
         .select("id, membro_id, data, hora_inicio, hora_fim, tipo, data_fim, cancelada, motivo")
         .eq("paroquia_id", profile!.paroquia_id!)
         .or("cancelada.is.null,cancelada.eq.false")
-        .order("data", { ascending: false });
-      return (data ?? []) as unknown as IndispRow[];
+        .order("data", { ascending: false })
+        .order("id"), { contexto: "Indisponibilidades" });
+      return data as unknown as IndispRow[];
     },
   });
 
   const membroIds = membros.map((m) => m.id);
-  const { data: funcaoRestricoes = [] } = useQuery<FuncaoRestricao[]>({
+  const { data: funcaoRestricoes = [], error: erroRestricoes } = useQuery<FuncaoRestricao[]>({
     queryKey: ["funcao-restricoes", profile?.paroquia_id, membroIds.length],
     enabled: !!profile?.paroquia_id && membroIds.length > 0,
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      return await buscarTodasPaginas<FuncaoRestricao>(() => (supabase as any)
         .from("membro_funcao_restricoes")
-        .select("membro_id, ministerio_id, tipo")
-        .in("membro_id", membroIds);
-      return (data ?? []) as FuncaoRestricao[];
+        .select("id, membro_id, ministerio_id, tipo")
+        .in("membro_id", membroIds)
+        .order("id"), { contexto: "Restrições de função" });
     },
   });
 
-  const { data: membroIncompat = [] } = useQuery<{ membro_a_id: string; membro_b_id: string }[]>({
+  const { data: membroIncompat = [], error: erroIncompat } = useQuery<{ membro_a_id: string; membro_b_id: string }[]>({
     queryKey: ["membro-incompatibilidades-paroquia", profile?.paroquia_id, membroIds.length],
     enabled: !!profile?.paroquia_id && membroIds.length > 0,
     queryFn: async () => {
       const idList = membroIds.join(",");
-      const { data, error } = await (supabase as any)
+      return await buscarTodasPaginas<{ membro_a_id: string; membro_b_id: string }>(() => (supabase as any)
         .from("membro_incompatibilidades")
-        .select("membro_a_id, membro_b_id")
+        .select("id, membro_a_id, membro_b_id")
         .eq("paroquia_id", profile!.paroquia_id)
-        .or(`membro_a_id.in.(${idList}),membro_b_id.in.(${idList})`);
-      if (error) console.warn("[incompatibilidades] RLS bloqueou a query:", error.message);
-      else console.log("[incompatibilidades] pares carregados:", data?.length ?? 0, data);
-      return (data ?? []) as { membro_a_id: string; membro_b_id: string }[];
+        .or(`membro_a_id.in.(${idList}),membro_b_id.in.(${idList})`)
+        .order("id"), { contexto: "Incompatibilidades" });
     },
   });
 
   // missa_padrao_id → membro_ids que não podem servir nessa missa
-  const { data: membroMissaRestricoes = {} } = useQuery<Record<string, string[]>>({
+  const { data: membroMissaRestricoes = {}, error: erroMissaRestricoes } = useQuery<Record<string, string[]>>({
     queryKey: ["membro-missa-restricoes", profile?.paroquia_id, membroIds.length],
     enabled: !!profile?.paroquia_id && membroIds.length > 0,
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      // Paginado: 920 linhas em 04/12/2026 (a consulta das 6h cria centenas de uma vez).
+      // Tabela sem coluna id: ordena e deduplica pelo par (membro, missa).
+      const data = await buscarTodasPaginas<{ membro_id: string; missa_padrao_id: string }>(() => (supabase as any)
         .from("membro_missa_restricoes")
         .select("membro_id, missa_padrao_id")
-        .in("membro_id", membroIds);
+        .in("membro_id", membroIds)
+        .order("membro_id")
+        .order("missa_padrao_id"), {
+          contexto: "Restrições por missa",
+          chave: (r) => `${r.membro_id}|${r.missa_padrao_id}`,
+        });
       const map: Record<string, string[]> = {};
       (data ?? []).forEach((r: any) => {
         if (!map[r.missa_padrao_id]) map[r.missa_padrao_id] = [];
@@ -710,6 +730,22 @@ function EscalasPage() {
       return map;
     },
   });
+
+  // Se qualquer dado obrigatório do motor falhou ao carregar, a geração fica bloqueada:
+  // rodar com lista vazia (histórico, restrições, suspensões…) violaria regras em silêncio.
+  const erroDadosMotor: string | null = (() => {
+    const falhas: [string, unknown][] = [
+      ["membros", erroMembros], ["atuações", erroAtuacoes], ["vínculos com funções", erroVinculos],
+      ["preferenciais", erroPreferenciais], ["histórico de escalas", erroHistorico],
+      ["suspensões (presença)", erroDecisoes], ["indisponibilidades", erroIndisp],
+      ["restrições de função", erroRestricoes], ["incompatibilidades", erroIncompat],
+      ["restrições por missa", erroMissaRestricoes],
+    ];
+    const nomes = falhas.filter(([, e]) => !!e).map(([n]) => n);
+    return nomes.length > 0
+      ? `Não foi possível carregar ${nomes.join(", ")}. Recarregue a página antes de gerar escalas.`
+      : null;
+  })();
 
   const { data: paroquiaConfig } = useQuery<ParoquiaConfigRaw & { nome: string | null; pdf_cabecalho_url: string | null; pdf_rodape_url: string | null }>({
     queryKey: ["paroquia-config", profile?.paroquia_id],
@@ -771,10 +807,27 @@ function EscalasPage() {
       };
       const anyDb = supabase as any;
       if (editId) {
+        // Mudou data, horário ou "ignorar indisponibilidades": quem já está escalado precisa
+        // continuar válido na nova situação (suspensão, indisponibilidade, dias seguidos…).
+        const anterior = escalas.find((e) => e.id === editId);
+        const mudouContexto = !anterior
+          || anterior.data !== payload.data
+          || (anterior.hora_inicio ?? "").slice(0, 5) !== (payload.hora_inicio ?? "").slice(0, 5)
+          || !!anterior.ignorar_indisponibilidades !== !!payload.ignorar_indisponibilidades;
+        if (mudouContexto && profile?.paroquia_id) {
+          await garantirAtribuicoesValidas(anyDb, profile.paroquia_id, {
+            id: editId, data: payload.data, hora_inicio: payload.hora_inicio,
+            ignorar_indisponibilidades: payload.ignorar_indisponibilidades,
+          }, [], { revalidarExistentes: true });
+        }
         const { error } = await anyDb.from("escalas").update(payload).eq("id", editId);
         if (error) throw error;
         return { autoSugestoes: 0, sugestoes: [], escalaData: payload.data };
       }
+
+      // A nova escala de missa já sai com membros sugeridos pelo motor: sem os dados
+      // obrigatórios carregados, nem cria (evita escala gravada pela metade).
+      if (payload.tipo_missa_id && erroDadosMotor) throw new Error(erroDadosMotor);
 
       const { data: nova, error } = await anyDb
         .from("escalas")
@@ -850,15 +903,15 @@ function EscalasPage() {
           }
 
           // Busca decisões frescas diretamente (não usa estado React Query)
-          const { data: decisoesFrescasSave } = profile?.paroquia_id
-            ? await (supabase as any).rpc("coord_get_elegibilidade_presenca", { p_paroquia_id: profile.paroquia_id })
-            : { data: [] };
+          const decisoesFrescasSave = profile?.paroquia_id
+            ? await buscarDecisoesPresenca(supabase as any, profile.paroquia_id)
+            : [];
           const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensosFrescos } = filtrarElegiveis(
             membrosEnriquecidos,
             (decisoesFrescasSave ?? []) as DecisaoPresenca[],
           );
 
-          // Suspensos entram marcados: o motor só os usa em último recurso (vaga ficaria vazia).
+          // Suspensos entram marcados e o motor nunca os escala (regra central de elegibilidade).
           const membrosComAtuacoes = [
             ...membrosElegiveisFrecos,
             ...membrosSuspensosFrescos.map((m) => ({ ...m, suspenso: true })),
@@ -1063,12 +1116,40 @@ function EscalasPage() {
     onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
   });
 
+  async function atuacoesExigidasDaFuncao(escala: Escala, ministerioId: string): Promise<string[] | null> {
+    const dow = new Date(escala.data + "T12:00:00").getDay();
+    const hora = (escala.hora_inicio ?? "").slice(0, 5);
+    const mpIds = missasPadrao
+      .filter((mp: any) => mp.dia_semana === dow && (!hora || !mp.hora_inicio || mp.hora_inicio.slice(0, 5) === hora))
+      .map((mp: any) => mp.id as string);
+    if (mpIds.length > 0) {
+      const { data, error } = await (supabase as any).from("missa_padrao_funcoes")
+        .select("atuacoes_exigidas").in("missa_padrao_id", mpIds).eq("ministerio_id", ministerioId);
+      if (error) throw error;
+      const achada = ((data ?? []) as { atuacoes_exigidas: string[] | null }[]).find((r) => r.atuacoes_exigidas?.length);
+      if (achada) return achada.atuacoes_exigidas;
+    }
+    if (escala.tipo_missa_id) {
+      const { data, error } = await (supabase as any).from("tipo_missa_funcoes")
+        .select("atuacoes_exigidas").eq("tipo_missa_id", escala.tipo_missa_id).eq("ministerio_id", ministerioId);
+      if (error) throw error;
+      const achada = ((data ?? []) as { atuacoes_exigidas: string[] | null }[]).find((r) => r.atuacoes_exigidas?.length);
+      if (achada) return achada.atuacoes_exigidas;
+    }
+    return null;
+  }
+
   const addFuncaoMutation = useMutation({
     mutationFn: async ({ ministerio_id, quantidade }: { ministerio_id: string; quantidade: number }) => {
-      const { error } = await supabase.from("escala_funcoes").upsert({
+      // A função incluída à mão herda a atuação exigida configurada para esta celebração
+      // (Missa Padrão do mesmo dia/horário ou tipo de missa). Sem isso, "Ce. Leitores"
+      // incluída manualmente aceitaria acólito.
+      const atuacoes_exigidas = await atuacoesExigidasDaFuncao(detailEscala!, ministerio_id);
+      const { error } = await (supabase as any).from("escala_funcoes").upsert({
         escala_id: detailEscala!.id,
         ministerio_id,
         quantidade,
+        ...(atuacoes_exigidas?.length ? { atuacoes_exigidas } : {}),
       });
       if (error) throw error;
     },
@@ -1106,6 +1187,10 @@ function EscalasPage() {
         if (resultado?.ja_escalado) {
           throw new Error(`Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`);
         }
+      }
+      // Regra central com dados frescos (suspensão, atuação, indisponibilidade, "não posso", dias seguidos…)
+      if (paroquia_id && detailEscala) {
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, detailEscala, [{ membro_id, ministerio_id }]);
       }
       // upsert: se já existe linha soft-deleted (ativo=false), reativa em vez de duplicar
       const { error } = await (supabase as any).from("escala_membros").upsert({
@@ -1569,6 +1654,10 @@ function EscalasPage() {
             `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
           );
         }
+        const escalaAlvo = escalas.find((e) => e.id === escalaId) ?? (detailEscala?.id === escalaId ? detailEscala : null);
+        if (!escalaAlvo) throw new Error("Escala não encontrada para validar a substituição.");
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escalaAlvo,
+          [{ membro_id: membroId, ministerio_id: ministerioId }], { removerIds: [removeId] });
       }
       const { error: updErr } = await (supabase as any)
         .from("escala_membros")
@@ -1635,6 +1724,7 @@ function EscalasPage() {
 
   const reorganizarMutation = useMutation({
     mutationFn: async (escalaId: string) => {
+      if (erroDadosMotor) throw new Error(erroDadosMotor);
       const escala = escalas.find((e) => e.id === escalaId);
       if (!escala) throw new Error("Escala não encontrada.");
 
@@ -1700,15 +1790,15 @@ function EscalasPage() {
       }
 
       // Busca decisões frescas diretamente (não depende do estado React Query)
-      const { data: decisoesFrescas } = profile?.paroquia_id
-        ? await (supabase as any).rpc("coord_get_elegibilidade_presenca", { p_paroquia_id: profile.paroquia_id })
-        : { data: [] };
+      const decisoesFrescas = profile?.paroquia_id
+        ? await buscarDecisoesPresenca(supabase as any, profile.paroquia_id)
+        : [];
       const { elegiveis: membrosElegiveisFrecos, suspensos: membrosSuspensosFrescos, idsSuspensos: idsSuspensosFrecos } = filtrarElegiveis(
         membrosEnriquecidos,
         (decisoesFrescas ?? []) as DecisaoPresenca[],
       );
 
-      // Suspensos entram marcados: o motor só os usa em último recurso (vaga ficaria vazia).
+      // Suspensos entram marcados e o motor nunca os escala (regra central de elegibilidade).
       const membrosComAtuacoes = [
         ...membrosElegiveisFrecos,
         ...membrosSuspensosFrescos.map((m) => ({ ...m, suspenso: true })),
@@ -1744,7 +1834,10 @@ function EscalasPage() {
         membrosComAtuacoes,
         membroMinisterios,
         {
-          history: assignmentHistory.filter((h) => h.date !== escala.data),
+          // Tira do histórico só a própria escala (que está sendo refeita). Antes saía o dia
+          // inteiro, o que permitia escalar alguém que já servia em outra missa do mesmo dia.
+          history: assignmentHistory.filter((h) =>
+            h.escalaId ? h.escalaId !== escala.id : h.date !== escala.data),
           indisponibilidades: [...indisponibilidades, ...(escala.solene ? [] : missaRestricaoIndisp)],
           restricoes: funcaoRestricoes,
           incompatibilidades: membroIncompat,
@@ -1780,9 +1873,9 @@ function EscalasPage() {
           throw reorganizarErr;
         }
       }
-      return { count: resultado.sugestoes.length, alertas: resultado.alertas, detalhes: resultado.detalhesPorFuncao, sugestoes: resultado.sugestoes, escalaData: escala.data, nSuspensos: idsSuspensosFrecos.size };
+      return { count: resultado.sugestoes.length, alertas: resultado.alertas, detalhes: resultado.detalhesPorFuncao, sugestoes: resultado.sugestoes, escalaData: escala.data, escalaIdReorg: escala.id as string, nSuspensos: idsSuspensosFrecos.size };
     },
-    onSuccess: ({ count, alertas, detalhes, sugestoes, escalaData, nSuspensos }) => {
+    onSuccess: ({ count, alertas, detalhes, sugestoes, escalaData, escalaIdReorg, nSuspensos }) => {
       // Remove entradas antigas da data reorganizada e insere apenas as novas.
       // Necessário porque a reorganização faz DELETE+INSERT: sem esse filtro, o
       // cache acumularia as alocações deletadas junto das novas até o refetch.
@@ -1790,9 +1883,9 @@ function EscalasPage() {
         qc.setQueryData<AssignmentHistoryEntry[]>(
           ["escala-historico", profile.paroquia_id],
           (prev = []) => {
-            const semData = prev.filter((e) => e.date !== escalaData);
+            const semData = prev.filter((e) => (e.escalaId ? e.escalaId !== escalaIdReorg : e.date !== escalaData));
             const toAdd = sugestoes.map((s): AssignmentHistoryEntry => ({
-              memberId: s.membro_id, ministerioId: s.ministerio_id, date: escalaData,
+              memberId: s.membro_id, ministerioId: s.ministerio_id, date: escalaData, escalaId: escalaIdReorg,
             }));
             return [...semData, ...toAdd];
           }
@@ -2485,6 +2578,7 @@ function EscalasPage() {
       {/* ── Assistente de geração de escalas ───────────────────────────────── */}
       {profile && (
         <AssistenteGeracaoEscalas
+          erroDadosMotor={erroDadosMotor}
           open={assistenteOpen}
           onClose={() => setAssistenteOpen(false)}
           paroquiaId={profile.paroquia_id!}
@@ -2576,6 +2670,7 @@ function EscalasPage() {
         <SheetContent className="w-full sm:max-w-xl overflow-y-auto">
           {detailEscala && (
             <EscalaDetail
+              erroDadosMotor={erroDadosMotor}
               escala={detailEscala}
               ministerios={ministerios}
               membros={membrosElegiveis}
@@ -4840,7 +4935,7 @@ function EscalaDetail({
   indisponibilidades, funcaoRestricoes, incompatibilidades, missasPadrao, membroMissaRestricoes, paroquiaConfig,
   paroquiaNome, initialEditMode, comunidades, tiposMissa, isSaving, onSave,
   onDelete, onAddFuncao, onRemoveFuncao, onAtribuir, onRemoverAtribuicao, onRemoverPublicada, onStatusChange, onNotificarVaga,
-  preferenciaisSolene, hasPendingMemberChanges, onApplyPendingMemberChanges,
+  preferenciaisSolene, hasPendingMemberChanges, onApplyPendingMemberChanges, erroDadosMotor,
 }: {
   escala: Escala;
   ministerios: Ministerio[];
@@ -4874,6 +4969,8 @@ function EscalaDetail({
   onNotificarVaga: (args: { escalaId: string; ministerioId: string; ministerioNome: string }) => void;
   hasPendingMemberChanges: boolean;
   onApplyPendingMemberChanges: () => Promise<void>;
+  /** Mensagem quando algum dado obrigatório do motor não carregou (bloqueia sugestões). */
+  erroDadosMotor?: string | null;
 }) {
   const [editMode, setEditMode] = useState(initialEditMode);
   const [escalaForm, setEscalaForm] = useState<EscalaForm>(EMPTY_FORM);
@@ -5012,6 +5109,7 @@ function EscalaDetail({
             `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
           );
         }
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escala, [{ membro_id, ministerio_id }]);
       }
       const { error } = await (supabase as any).from("escala_membros").upsert({
         escala_id: escala.id,
@@ -5054,6 +5152,10 @@ function EscalaDetail({
     mutationFn: async (assignments: SugestaoItem[]) => {
       if (assignments.length === 0) throw new Error("Nenhuma sugestão para salvar.");
       const anyDb = supabase as any;
+      if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
+      // O rascunho regrava a escala inteira: confere as atribuições novas com dados frescos.
+      await garantirAtribuicoesValidas(anyDb, authProfile.paroquia_id, escala,
+        assignments.map((a) => ({ membro_id: a.membro_id, ministerio_id: a.ministerio_id })), { substituirTudo: true });
 
       // Optimistic locking atômico: UPDATE condicional WHERE updated_at = valor original.
       // Se 0 linhas afetadas → outro usuário salvou entre a nossa leitura e este save.
@@ -5142,6 +5244,10 @@ function EscalaDetail({
   const applySuggestionsMutation = useMutation({
     mutationFn: async ({ escalaId, assignments }: { escalaId: string; assignments: { membro_id: string; ministerio_id: string }[] }) => {
       if (assignments.length === 0) return 0;
+      if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
+      const escalaAlvo = escalaId === escala.id ? escala : null;
+      if (!escalaAlvo) throw new Error("Escala não encontrada para validar as sugestões.");
+      await garantirAtribuicoesValidas(supabase as any, authProfile.paroquia_id, escalaAlvo, assignments);
       const { data: inserted, error } = await (supabase as any).from("escala_membros").upsert(
         assignments.map((assignment) => ({
           escala_id: escalaId,
@@ -5393,6 +5499,7 @@ function EscalaDetail({
   }
 
   async function handleGenerateSuggestions() {
+    if (erroDadosMotor) { toast.error(erroDadosMotor, { duration: 10000 }); return; }
     if (funcoes.length === 0) {
       toast.error("Adicione funções à escala antes de gerar sugestões.");
       return;
@@ -5545,6 +5652,7 @@ function EscalaDetail({
   }
 
   function handleSugerirParaFuncao(funcao: EscalaFuncao) {
+    if (erroDadosMotor) { toast.error(erroDadosMotor, { duration: 10000 }); return; }
     const minId = funcao.ministerio_id;
     // Toggle: se já aberto, fecha
     if (slotCandidatos[minId]) {
