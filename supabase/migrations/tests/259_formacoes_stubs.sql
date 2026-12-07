@@ -14,7 +14,7 @@ CREATE TABLE formacoes_eventos (
   escala_id uuid, observacoes text);
 CREATE TABLE presencas_eventos (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), evento_id uuid NOT NULL REFERENCES formacoes_eventos ON DELETE CASCADE,
-  membro_id uuid NOT NULL, presente bool, justificativa text, confirmado_pelo_membro bool NOT NULL DEFAULT false,
+  membro_id uuid NOT NULL, presente bool, justificativa text, confirmado_pelo_membro bool NOT NULL DEFAULT false, pontuacao_recebida int,
   UNIQUE (evento_id, membro_id));
 CREATE TABLE formacoes_materiais (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), paroquia_id uuid NOT NULL, evento_id uuid, titulo text NOT NULL, tipo text NOT NULL DEFAULT 'documento', url text, publicado bool NOT NULL DEFAULT false, ordem int NOT NULL DEFAULT 0);
 CREATE FUNCTION current_paroquia_id() RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER AS $$ SELECT paroquia_id FROM profiles WHERE id = auth.uid() $$;

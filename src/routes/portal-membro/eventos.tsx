@@ -216,6 +216,30 @@ function PortalMembroEventos() {
     onError: (e: unknown) => toast.error((e as Error).message),
   });
 
+  const ERROS_JUSTIFICAR: Record<string, string> = {
+    justificativa_vazia: "Escreva a justificativa.",
+    justificativa_longa: "Use no máximo 300 caracteres.",
+    sem_falta_registrada: "Não há falta registrada para você neste evento.",
+    evento_futuro: "O evento ainda não aconteceu.",
+    membro_nao_encontrado: "Cadastro de membro não encontrado.",
+  };
+  const justificarFaltaMutation = useMutation({
+    mutationFn: async ({ eventoId, justificativa }: { eventoId: string; justificativa: string }) => {
+      const { data, error } = await anyDb.rpc("portal_justificar_falta_formacao", {
+        p_evento_id: eventoId,
+        p_justificativa: justificativa,
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(ERROS_JUSTIFICAR[data?.error] ?? "Não foi possível salvar.");
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["portal-eventos", membro?.id] });
+      setExpandedJust(null);
+      toast.success("Justificativa enviada à coordenação.");
+    },
+    onError: (e: unknown) => toast.error((e as Error).message),
+  });
+
   if (!membro) return null;
 
   // Compara usando a data local (slice 0-10) para não sofrer conversão de fuso
@@ -287,7 +311,8 @@ function PortalMembroEventos() {
                     onConfirmar={() => confirmarMutation.mutate(evento.id)}
                     onDeclinar={(just) => declinarMutation.mutate({ eventoId: evento.id, justificativa: just })}
                     isPast={true}
-                    mutationPending={confirmarMutation.isPending || declinarMutation.isPending}
+                    onJustificarFalta={(just) => justificarFaltaMutation.mutate({ eventoId: evento.id, justificativa: just })}
+                    mutationPending={confirmarMutation.isPending || declinarMutation.isPending || justificarFaltaMutation.isPending}
                   />
                 ))}
               </div>
@@ -314,6 +339,7 @@ function EventoCard({
   onExpandJust,
   onConfirmar,
   onDeclinar,
+  onJustificarFalta,
   isPast,
   mutationPending,
 }: {
@@ -324,6 +350,7 @@ function EventoCard({
   onExpandJust: (id: string | null) => void;
   onConfirmar: () => void;
   onDeclinar: (just: string) => void;
+  onJustificarFalta?: (just: string) => void;
   isPast: boolean;
   mutationPending: boolean;
 }) {
@@ -422,7 +449,17 @@ function EventoCard({
                 {statusUI[status].label}
               </span>
               {status === "falta" && presenca?.justificativa && (
-                <span className="text-xs text-muted-foreground truncate">{presenca.justificativa}</span>
+                <span className="text-xs text-muted-foreground truncate flex-1">{presenca.justificativa}</span>
+              )}
+              {status === "falta" && onJustificarFalta && !isJustExpanded && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs ml-auto shrink-0"
+                  onClick={() => { setJust(presenca?.justificativa ?? ""); onExpandJust(evento.id); }}
+                >
+                  {presenca?.justificativa ? "Editar justificativa" : "Justificar falta"}
+                </Button>
               )}
             </div>
           ) : status === "confirmado" ? (
@@ -562,6 +599,35 @@ function EventoCard({
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Justificativa de falta depois do evento */}
+          {isJustExpanded && isPast && status === "falta" && onJustificarFalta && (
+            <div className="mt-3 space-y-2">
+              <Textarea
+                className="text-sm resize-none"
+                rows={2}
+                placeholder="Por que você não pôde participar?"
+                value={just}
+                onChange={(e) => setJust(e.target.value)}
+                maxLength={300}
+                autoFocus
+              />
+              <p className="text-[10px] text-muted-foreground text-right">{just.length}/300</p>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  className="flex-1 text-xs"
+                  disabled={just.trim().length < 3 || mutationPending}
+                  onClick={() => onJustificarFalta(just)}
+                >
+                  Enviar justificativa
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => { onExpandJust(null); setJust(""); }}>
+                  Cancelar
+                </Button>
+              </div>
             </div>
           )}
 

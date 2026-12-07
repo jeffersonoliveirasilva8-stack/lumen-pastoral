@@ -1069,7 +1069,14 @@ function PresencaItem({
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
       {icon}
-      <span className="text-sm flex-1 min-w-0 truncate">{row.nome}</span>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm truncate">{row.nome}</p>
+        {row.presente === false && row.justificativa && (
+          <p className="text-[10px] text-muted-foreground truncate" title={row.justificativa}>
+            Justificativa: {row.justificativa}
+          </p>
+        )}
+      </div>
       {/* Botões de marcação de presença (sacristia) */}
       <div className="flex gap-1 shrink-0">
         <button
