@@ -85,6 +85,16 @@ const FORM_EMPTY: FormEvento = {
   local: "", descricao: "", obrigatorio: false,
 };
 
+// Depois da formação (ou assim que a coordenação marca alguém como presente),
+// o número que vale é o de presentes registrados pela coordenação; antes, o de
+// quem confirmou pelo app.
+function usaPresentes(ev: Evento) {
+  return ev.total_presencas > 0 || ev.data_inicio.slice(0, 10) < format(new Date(), "yyyy-MM-dd");
+}
+function contagemPrincipal(ev: Evento) {
+  return usaPresentes(ev) ? ev.total_presencas : ev.total_confirmados;
+}
+
 function corTipo(tipo: string) {
   return TIPOS_EVENTO.find((t) => t.value === tipo)?.cor ?? "#64748b";
 }
@@ -383,7 +393,7 @@ function RouteComponent() {
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [eventos]);
 
-  const totalPresencas = eventos.reduce((s, e) => s + e.total_confirmados, 0);
+  const totalPresencas = eventos.reduce((s, e) => s + contagemPrincipal(e), 0);
   const totalEventos   = eventos.length;
 
   return (
@@ -428,7 +438,7 @@ function RouteComponent() {
           <div className="rounded-xl border border-border bg-card p-3 flex items-center gap-3">
             <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" />
             <div>
-              <p className="text-xs text-muted-foreground">Presenças confirmadas</p>
+              <p className="text-xs text-muted-foreground">Presenças</p>
               <p className="text-xl font-bold tabular-nums">{totalPresencas}</p>
             </div>
           </div>
@@ -1059,7 +1069,14 @@ function PresencaItem({
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
       {icon}
-      <span className="text-sm flex-1 min-w-0 truncate">{row.nome}</span>
+      <div className="flex-1 min-w-0">
+        <p className="text-sm truncate">{row.nome}</p>
+        {row.presente === false && row.justificativa && (
+          <p className="text-[10px] text-muted-foreground truncate" title={row.justificativa}>
+            Justificativa: {row.justificativa}
+          </p>
+        )}
+      </div>
       {/* Botões de marcação de presença (sacristia) */}
       <div className="flex gap-1 shrink-0">
         <button
@@ -1098,7 +1115,7 @@ function EventoCard({ evento, isAdmin, onEdit, onDelete, onVerPresencas }: {
   const cor   = corTipo(evento.tipo);
   const label = labelTipo(evento.tipo);
   const taxaPresenca = evento.total_membros > 0
-    ? Math.round((evento.total_confirmados / evento.total_membros) * 100)
+    ? Math.round((contagemPrincipal(evento) / evento.total_membros) * 100)
     : null;
   const isAutoEscala = !!evento.escala_id;
 
@@ -1155,7 +1172,9 @@ function EventoCard({ evento, isAdmin, onEdit, onDelete, onVerPresencas }: {
             <Users className="h-3 w-3" />
             {evento.total_membros > 0
               ? <>
-                  {evento.total_confirmados}/{evento.total_membros}
+                  <span title={usaPresentes(evento) ? "Presentes registrados pela coordenação" : "Confirmaram pelo app"}>
+                    {contagemPrincipal(evento)}/{evento.total_membros} {usaPresentes(evento) ? "presentes" : "confirmados"}
+                  </span>
                   {taxaPresenca !== null && (
                     <span className={taxaPresenca >= 75 ? "text-emerald-600" : taxaPresenca >= 50 ? "text-amber-600" : "text-red-600"}>
                       ({taxaPresenca}%)
