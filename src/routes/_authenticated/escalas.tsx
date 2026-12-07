@@ -73,6 +73,7 @@ export const Route = createFileRoute("/_authenticated/escalas")({
 import { nomeExibicao } from "@/lib/nome";
 import { AssistenteGeracaoEscalas } from "@/components/escalas/assistente-geracao";
 import { EscalaPreviewPanel } from "@/components/escalas/escala-preview-panel";
+import { buscarTodasPaginas } from "@/lib/supabase-paginacao";
 
 async function _pdfUrlToBase64(url: string): Promise<{ data: string; format: string } | null> {
   try {
@@ -277,14 +278,17 @@ function EscalasPage() {
     queryKey: ["escalas", profile?.paroquia_id],
     enabled: !!profile?.paroquia_id,
     queryFn: async () => {
-      const { data, error } = await supabase
+      // Paginado: o Supabase corta cada resposta em "Max rows" (1000) sem avisar.
+      // Sem isso, com mais de 1000 escalas na paróquia, as datas mais novas
+      // (ex.: rascunhos recém-gerados) não apareciam na tela.
+      const data = await buscarTodasPaginas<any>(() => (supabase as any)
         .from("escalas")
         .select("id, titulo, data, hora_inicio, hora_fim, local, tipo, tipo_missa_id, status, observacoes, solene, tem_adoracao, tem_bispo, modo_selecao, todos_paramentados, ignorar_indisponibilidades, token_publico, motor_gerado_em, published_at, published_by, updated_at")
         .eq("paroquia_id", profile!.paroquia_id!)
         .order("data")
-        .order("hora_inicio");
-      if (error) throw error;
-      return (data ?? []) as unknown as Escala[];
+        .order("hora_inicio")
+        .order("id"), { contexto: "Escalas" });
+      return data as unknown as Escala[];
     },
   });
 
