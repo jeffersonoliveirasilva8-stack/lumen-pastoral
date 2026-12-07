@@ -20,6 +20,8 @@ import {
 } from "./elegibilidade-escala";
 import { buscarDecisoesPresenca } from "./fase6c-geracao";
 import { filtrarElegiveis, type DecisaoPresenca } from "./elegibilidade-presenca";
+import { ehMissaSolene } from "./escala-engine";
+import { buscarUltimaFormacao } from "./formacao-solene";
 
 export type AtribuicaoManual = { membro_id: string; ministerio_id: string };
 
@@ -45,6 +47,8 @@ export type DadosValidacaoManual = {
   impedirRepeticaoConsecutiva: boolean;
   permitirDuplicidade: boolean;
   incompatibilidades: { membro_a_id: string; membro_b_id: string }[];
+  /** Missa Solene: presentes confirmados na última formação. undefined = escala não solene ou sem formação registrada. */
+  aptosSolene?: ReadonlySet<string>;
 };
 
 export type ProblemaAtribuicao = AtribuicaoManual & {
@@ -59,6 +63,7 @@ const TEXTO_MOTIVO: Record<ProblemaAtribuicao["motivo"], string> = {
   indisponivel:     "está indisponível na data",
   nao_pode_missa:   "marcou \"não posso\" nesta missa",
   suspenso:         "está suspenso(a) pela regra de presença",
+  sem_formacao:     "não teve presença confirmada na última formação (exigida na Missa Solene)",
   ja_na_celebracao: "já ocupa outra função nesta celebração",
   mesmo_dia:        "já está escalado(a) em outra celebração no mesmo dia",
   dia_adjacente:    "serve no dia anterior ou no seguinte",
@@ -119,6 +124,7 @@ export function avaliarAtribuicoesManuais(
       incompat,
       ignorarIndisponibilidades: dados.escala.ignorarIndisponibilidades,
       duplicidadePermitida:      !!funcao.duplicidade_permitida,
+      aptosSolene:               dados.aptosSolene,
     });
     if (motivo) registrar(motivo);
   }
@@ -160,6 +166,11 @@ export async function carregarDadosValidacaoManual(
   const data = escala.data.slice(0, 10);
   const dow = new Date(data + "T12:00:00").getDay();
   const hora = (escala.hora_inicio ?? "").slice(0, 5);
+
+  const [escalaRow] = await ler<{ tipo: string | null; solene: boolean | null; tem_bispo: boolean | null }>(
+    client.from("escalas").select("tipo, solene, tem_bispo").eq("id", escala.id), "escala");
+  const solene = !!escalaRow && ehMissaSolene(escalaRow.tipo ?? "", !!escalaRow.solene, !!escalaRow.tem_bispo);
+  const ultimaFormacao = solene ? await buscarUltimaFormacao(client, paroquiaId) : null;
 
   const [membros, vinculos, restricoes, atuacoes, funcoes, ministerios, indisp, outras, paroquia, missas, incA, incB, decisoes] = await Promise.all([
     ler<{ id: string; nome: string }>(client.from("membros").select("id, nome").in("id", ids).eq("ativo", true), "membros"),
@@ -215,6 +226,7 @@ export async function carregarDadosValidacaoManual(
     impedirRepeticaoConsecutiva: !!regras.impedir_repeticao_consecutiva,
     permitirDuplicidade: !!regras.permitir_duplicidade,
     incompatibilidades: [...incA, ...incB],
+    aptosSolene: ultimaFormacao ? new Set(ultimaFormacao.presentes) : undefined,
   };
 }
 

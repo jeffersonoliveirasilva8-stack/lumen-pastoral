@@ -71,6 +71,7 @@ export type FuncaoRestricao = {
 
 import {
   alocarMembros,
+  ehMissaSolene,
   type MembroEngine,
   type IndisponibilidadeEngine,
   type FuncaoNecessaria,
@@ -108,6 +109,11 @@ type AllocOptions = {
   oportunidadesMap?: Map<string, Map<string, OportunidadesMembro>>;
   /** Membros que marcaram "não posso" nesta missa (membro_missa_restricoes). Bloqueio obrigatório. */
   naoPodeMissa?: ReadonlySet<string>;
+  /**
+   * Missa Solene: membros com presença confirmada na última formação (buscarUltimaFormacao).
+   * Só vale quando a celebração é solene; undefined = regra desligada (sem formação registrada).
+   */
+  aptosFormacaoSolene?: ReadonlySet<string>;
 };
 
 // ── Logging condicional ───────────────────────────────────────────────────────
@@ -292,7 +298,14 @@ function _buildAndAllocate(
     historicoRecente, config, options?.preferenciaisSolene ?? [], incompatMap,
     options?.ignorar_indisponibilidades ?? false,
     options?.oportunidadesMap,
-    { ocupadosNoDia, naoPodeMissa: options?.naoPodeMissa },
+    {
+      ocupadosNoDia,
+      naoPodeMissa: options?.naoPodeMissa,
+      // Critério de formação só nas solenes DE FATO (o modo mérito força contexto.solene=true).
+      aptosSolene: ehMissaSolene(evento.tipo, options?.solene ?? false, options?.tem_bispo ?? false)
+        ? options?.aptosFormacaoSolene
+        : undefined,
+    },
   );
 
   if (debug) {

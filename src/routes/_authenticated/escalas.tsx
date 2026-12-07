@@ -12,6 +12,8 @@ import { toast } from "sonner";
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, getDay, isSameDay, addMonths, subMonths, addDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { useAuth } from "@/hooks/use-auth";
+import { useUltimaFormacao, aptosDaFormacao } from "@/hooks/use-ultima-formacao";
+import { RespostasParamentados } from "@/components/escalas/respostas-paramentados";
 import { supabase } from "@/integrations/supabase/client";
 import {
   generateEscalaWithAlertas,
@@ -460,6 +462,10 @@ function EscalasPage() {
       return map;
     },
   });
+
+  // Missa Solene: só quem teve presença confirmada na última formação pode ser escalado.
+  const { data: ultimaFormacao } = useUltimaFormacao(profile?.paroquia_id);
+  const aptosFormacao = aptosDaFormacao(ultimaFormacao);
 
   const { data: preferenciaisSolene = [], error: erroPreferenciais } = useQuery({
     queryKey: ["preferencias-solene", profile?.paroquia_id],
@@ -955,6 +961,7 @@ function EscalasPage() {
               modo_selecao: form.modo_selecao,
               ignorar_indisponibilidades: form.ignorar_indisponibilidades,
               data_corte_rodizio: dataCorteRodizio,
+              aptosFormacaoSolene: aptosFormacao,
               oportunidadesMap,
             }
           );
@@ -1398,8 +1405,26 @@ function EscalasPage() {
 
       const escalaRef = escalas.find((e) => e.id === vars.id) ?? detailEscala;
 
+      // "Todos paramentados": convoca toda a pastoral no servidor (migration 260) — evento de
+      // presença, aviso no portal e WhatsApp; cada membro confirma ou recusa com justificativa.
+      let convocacaoServidor = false;
+      if (vars.status === "publicada" && escalaRef?.todos_paramentados) {
+        const { data: conv, error: convErr } = await (supabase as any)
+          .rpc("coord_convocar_todos_paramentados", { p_escala_id: vars.id });
+        if (!convErr && conv?.success) {
+          convocacaoServidor = true;
+          if (!conv.ja_convocado) {
+            toast.success(`👘 Toda a pastoral foi avisada (${conv.convocados} membros, ${conv.whatsapp} por WhatsApp). As respostas aparecem na escala.`);
+          }
+        } else if (convErr) {
+          console.warn("[todos_paramentados] RPC indisponível, usando o fluxo antigo:", convErr.message);
+        } else if (conv?.error) {
+          toast.error(`Não foi possível avisar a pastoral: ${conv.error}`);
+        }
+      }
+
       // Ao publicar escala solene: cria evento de presença em formacoes_eventos (apenas uma vez).
-      if (vars.status === "publicada" && escalaRef && (escalaRef.solene || escalaRef.todos_paramentados)) {
+      if (!convocacaoServidor && vars.status === "publicada" && escalaRef && (escalaRef.solene || escalaRef.todos_paramentados)) {
         // Verifica se já existe evento vinculado a esta escala
         const { data: eventoExistente } = await (supabase as any)
           .from("formacoes_eventos")
@@ -1849,6 +1874,7 @@ function EscalasPage() {
           modo_selecao: escala.modo_selecao ?? "equidade",
           ignorar_indisponibilidades: escala.ignorar_indisponibilidades ?? false,
           data_corte_rodizio: dataCorteRodizio,
+          aptosFormacaoSolene: aptosFormacao,
           oportunidadesMap,
         }
       );
@@ -3080,7 +3106,7 @@ function EscalaFormContent({
           />
           <div>
             <span className="text-sm font-medium">👘 Todos paramentados</span>
-            <p className="text-xs text-muted-foreground mt-0.5">Cria automaticamente um evento de formação com todos os escalados para confirmar presença</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Ao publicar, toda a pastoral é avisada (portal e WhatsApp) e cada membro confirma presença ou recusa com justificativa</p>
           </div>
         </label>
       </div>
@@ -5032,6 +5058,8 @@ function EscalaDetail({
 
   // ── Hook de preview ───────────────────────────────────────────────────────
   const { profile: authProfile } = useAuth();
+  const { data: ultimaFormacaoDetail } = useUltimaFormacao(authProfile?.paroquia_id);
+  const aptosFormacao = aptosDaFormacao(ultimaFormacaoDetail);
 
   // Hash dos dados atuais para detectar mudanças desde a última geração
   const currentHash = useMemo(() => {
@@ -5574,6 +5602,7 @@ function EscalaDetail({
         modo_selecao: escala.modo_selecao ?? "equidade",
         ignorar_indisponibilidades: escala.ignorar_indisponibilidades ?? false,
         data_corte_rodizio: dataCorteRodizio,
+        aptosFormacaoSolene: aptosFormacao,
         oportunidadesMap,
       }
     );
@@ -5700,6 +5729,7 @@ function EscalaDetail({
         tem_bispo: escala.tem_bispo,
         preferenciaisSolene: preferenciaisSolene ?? [],
         data_corte_rodizio: dataCorteRodizio,
+        aptosFormacaoSolene: aptosFormacao,
       }
     );
 
@@ -5789,6 +5819,7 @@ function EscalaDetail({
         tem_bispo: escala.tem_bispo,
         preferenciaisSolene: preferenciaisSolene ?? [],
         data_corte_rodizio: dataCorteRodizio,
+        aptosFormacaoSolene: aptosFormacao,
         debug: true,
       },
     );
@@ -5880,6 +5911,7 @@ function EscalaDetail({
         </div>
       ) : (
         <>
+          {escala.todos_paramentados && <RespostasParamentados escalaId={escala.id} />}
           {/* Meta info */}
           <div className="rounded-xl bg-muted/30 p-4 space-y-2 text-sm">
             <div className="flex items-center gap-2">
