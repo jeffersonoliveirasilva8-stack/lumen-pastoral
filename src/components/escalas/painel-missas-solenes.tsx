@@ -115,9 +115,9 @@ export function PainelMissasSolenes({
         ) : (
           <p className="flex items-start gap-1 text-amber-700 dark:text-amber-400">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-            Nenhuma formação com presença registrada. Sem essa lista, o critério
-            da formação não é aplicado. Registre a presença da última formação
-            em Formações antes de gerar.
+            Nenhuma formação com lista de presença confirmada. Sem essa lista,
+            o critério da formação não é aplicado. Em Formações, marque as
+            presenças da última formação e confirme a lista antes de gerar.
           </p>
         )}
       </div>
