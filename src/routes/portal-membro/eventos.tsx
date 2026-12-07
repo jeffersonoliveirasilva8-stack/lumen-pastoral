@@ -5,7 +5,7 @@ import { useState } from "react";
 import {
   Loader2, Calendar, MapPin, Star, CheckCircle2, XCircle, Clock,
   GraduationCap, ChevronDown, ChevronUp, BookOpen, Link2, FileText, Video,
-  ClipboardList, ExternalLink,
+  ClipboardList, ExternalLink, Paperclip, NotebookPen,
 } from "lucide-react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -14,6 +14,7 @@ import { useMembroAuth } from "@/hooks/use-membro-auth";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { abrirArquivoFormacao } from "@/components/formacoes/formacao-detalhes";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const anyDb = supabase as any;
@@ -49,9 +50,11 @@ type MaterialEvento = {
   id: string;
   evento_id: string;
   titulo: string;
-  tipo: "pauta" | "documento" | "video" | "artigo" | "link";
+  tipo: "pauta" | "documento" | "video" | "artigo" | "link" | "arquivo" | "aplicado";
   descricao: string | null;
   url: string | null;
+  arquivo_path?: string | null;
+  arquivo_nome?: string | null;
   conteudo: string | null;
   itens: { texto: string; concluido: boolean }[] | null;
 };
@@ -111,17 +114,49 @@ function PortalMembroEventos() {
     enabled: !!membro?.paroquia_id,
     staleTime: 5 * 60 * 1000,
     queryFn: async () => {
-      const { data } = await anyDb
+      // Colunas de arquivo vêm da migration 259; sem ela, cai na consulta antiga.
+      const { data, error } = await anyDb
+        .from("formacoes_materiais")
+        .select("id,evento_id,titulo,tipo,descricao,url,conteudo,itens,arquivo_path,arquivo_nome")
+        .eq("paroquia_id", membro!.paroquia_id)
+        .eq("publicado", true)
+        .not("evento_id", "is", null)
+        .order("ordem");
+      if (!error) return (data ?? []) as MaterialEvento[];
+      const { data: antigo } = await anyDb
         .from("formacoes_materiais")
         .select("id,evento_id,titulo,tipo,descricao,url,conteudo,itens")
         .eq("paroquia_id", membro!.paroquia_id)
         .eq("publicado", true)
         .not("evento_id", "is", null);
-      return (data ?? []) as MaterialEvento[];
+      return (antigo ?? []) as MaterialEvento[];
+    },
+  });
+
+  // "O que foi aplicado" registrado pela coordenação (migration 259).
+  const eventoIds = minhasPresencas.map((p) => p.evento_id).sort();
+  const { data: aplicados = [] } = useQuery<{ id: string; conteudo_aplicado: string }[]>({
+    queryKey: ["portal-eventos-aplicado", eventoIds.join(",")],
+    enabled: eventoIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      const { data, error } = await anyDb
+        .from("formacoes_eventos")
+        .select("id,conteudo_aplicado")
+        .in("id", eventoIds)
+        .not("conteudo_aplicado", "is", null);
+      if (error) return [];
+      return data ?? [];
     },
   });
 
   const materiaisPorEvento = new Map<string, MaterialEvento[]>();
+  for (const a of aplicados) {
+    materiaisPorEvento.set(a.id, [{
+      id: `aplicado-${a.id}`, evento_id: a.id, titulo: "O que foi aplicado", tipo: "aplicado",
+      descricao: null, url: null, conteudo: a.conteudo_aplicado, itens: null,
+    }]);
+  }
   for (const m of materiaisEventos) {
     if (!m.evento_id) continue;
     if (!materiaisPorEvento.has(m.evento_id)) materiaisPorEvento.set(m.evento_id, []);
@@ -268,6 +303,7 @@ function PortalMembroEventos() {
 
 const MATERIAL_ICON: Record<string, React.ElementType> = {
   pauta: ClipboardList, documento: FileText, video: Video, artigo: BookOpen, link: Link2,
+  arquivo: Paperclip, aplicado: NotebookPen,
 };
 
 function EventoCard({
@@ -490,10 +526,26 @@ function EventoCard({
                                 ))}
                               </ul>
                             )}
+                            {mat.tipo === "aplicado" && mat.conteudo && (
+                              <p className="text-[10px] text-muted-foreground mt-1 whitespace-pre-line">{mat.conteudo}</p>
+                            )}
+                            {mat.arquivo_nome && (
+                              <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{mat.arquivo_nome}</p>
+                            )}
                             {mat.tipo === "artigo" && mat.conteudo && (
                               <p className="text-[10px] text-muted-foreground mt-1 line-clamp-4 whitespace-pre-line">{mat.conteudo}</p>
                             )}
                           </div>
+                          {mat.arquivo_path && (
+                            <button
+                              type="button"
+                              title="Abrir arquivo"
+                              onClick={() => abrirArquivoFormacao(mat.arquivo_path!)}
+                              className="shrink-0 h-6 w-6 rounded-lg bg-primary/10 text-primary flex items-center justify-center hover:bg-primary/20 transition"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          )}
                           {hasLink && (
                             <a
                               href={mat.url!}
