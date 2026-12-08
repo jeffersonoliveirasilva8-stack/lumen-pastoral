@@ -15,7 +15,15 @@ export type SendContext = {
   eventoTipo?: string;
   eventoRefId?: string;
   membroId?: string;    // D1: incluído no eventId para garantir unicidade por destinatário
+  /** Reenvio manual (1..20): acrescenta ":r{n}" ao eventId para o provedor aceitar de novo. */
+  reenvio?: number;
 };
+
+/** Normaliza o número de reenvio manual: inteiro de 1 a 20, senão undefined. */
+export function normalizarReenvio(v: unknown): number | undefined {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 20 ? n : undefined;
+}
 
 export interface IWhatsAppProvider {
   /**
@@ -140,13 +148,17 @@ export class NotificationSrvProvider implements IWhatsAppProvider {
     const tipo     = ctx?.eventoTipo;
     const refId    = ctx?.eventoRefId;
     const membroId = ctx?.membroId;
+    // Reenvio manual: o provedor recusa (409) um eventId já usado, então cada
+    // reenvio ganha um sufixo próprio. Sem reenvio, o eventId é o de sempre.
+    const reenvio  = normalizarReenvio(ctx?.reenvio);
+    const sufixo   = reenvio ? `:r${reenvio}` : "";
     if (tipo && refId && membroId) {
       // D1: inclui membro_id para garantir unicidade por destinatário
-      // lumen:{tipo}:{refId}:{membroId}:whatsapp:v2
-      return `lumen:${tipo}:${refId}:${membroId}:whatsapp:v2`;
+      // lumen:{tipo}:{refId}:{membroId}:whatsapp:v2[:r{n}]
+      return `lumen:${tipo}:${refId}:${membroId}:whatsapp:v2${sufixo}`;
     }
     if (tipo && refId) {
-      return `lumen:${tipo}:${refId}:whatsapp:v1`;
+      return `lumen:${tipo}:${refId}:whatsapp:v1${sufixo}`;
     }
     // Fallback: hash dos dados — determinístico para idempotência em retry
     const raw = new TextEncoder().encode(`${telefone}:${mensagem}`);

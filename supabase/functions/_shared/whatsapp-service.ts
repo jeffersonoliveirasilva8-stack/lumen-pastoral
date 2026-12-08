@@ -19,6 +19,8 @@ export type EnvioWhatsAppInput = {
   eventoTipo: string;
   eventoRefId: string;
   mensagem: string;
+  /** Reenvio manual (1..20): muda o eventId enviado ao provedor. */
+  reenvio?: number;
 };
 
 export type EnvioWhatsAppResult =
@@ -33,7 +35,7 @@ export async function enviarWhatsApp(
   provider: IWhatsAppProvider,
   input: EnvioWhatsAppInput,
 ): Promise<EnvioWhatsAppResult> {
-  const { membroId, paroquiaId, eventoTipo, eventoRefId, mensagem } = input;
+  const { membroId, paroquiaId, eventoTipo, eventoRefId, mensagem, reenvio } = input;
 
   // 1. Verificar consentimento + deduplicação
   const { data: gateRows, error: gateErr } = await supabase.rpc(
@@ -95,7 +97,7 @@ export async function enviarWhatsApp(
   // 4. Chamar provider — não lança exceção; erros vêm no retorno
   let sendResult: Awaited<ReturnType<IWhatsAppProvider["send"]>>;
   try {
-    sendResult = await provider.send(telefone, mensagem, { eventoTipo, eventoRefId, membroId });
+    sendResult = await provider.send(telefone, mensagem, { eventoTipo, eventoRefId, membroId, reenvio });
   } catch (err) {
     // Provedor não deveria lançar, mas defendemos aqui
     const detail = err instanceof Error ? err.message : String(err);

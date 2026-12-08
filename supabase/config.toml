@@ -4,3 +4,11 @@ project_id = "cusuoggmlhtvrclrzvfr"
 enabled    = true
 verify_jwt = false
 entrypoint = "./functions/homilia-diaria/index.ts"
+
+# send-email autentica por conta própria (x-email-secret dos triggers do banco,
+# JWT do usuário só para mfa_admin_code, reset_senha público com rate limit).
+# Os triggers de escala (migration 166) chamam SEM cabeçalho Authorization, então
+# o gateway NÃO pode exigir JWT: com verify_jwt = true todos os e-mails de
+# "escala publicada" voltam 401 UNAUTHORIZED_NO_AUTH_HEADER (incidente 08/12/2026).
+[functions.send-email]
+verify_jwt = false
