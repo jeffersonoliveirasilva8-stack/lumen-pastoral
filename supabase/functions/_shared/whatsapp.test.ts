@@ -7,7 +7,7 @@
 import { assertEquals, assertMatch, assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   IWhatsAppProvider, SendResult, SimulatedProvider,
-  NotificationSrvProvider, SendContext,
+  NotificationSrvProvider, SendContext, normalizarReenvio,
   createProvider,
 } from "./whatsapp-provider.ts";
 import { enviarWhatsApp, EnvioWhatsAppInput } from "./whatsapp-service.ts";
@@ -663,4 +663,39 @@ Deno.test("NotificationSrvProvider — 409 retorna failed com httpStatus=409", a
       assertEquals(r.httpStatus, 409);
     }
   });
+});
+
+// NP-5: reenvio manual acrescenta ":r{n}" ao eventId (o provedor recusa eventId repetido com 409)
+Deno.test("NotificationSrvProvider — reenvio manual muda o eventId", async () => {
+  const ids: string[] = [];
+  await withMockFetch(async (_url, init) => {
+    // deno-lint-ignore no-explicit-any
+    ids.push((JSON.parse((init?.body as string) ?? "{}") as any).eventId ?? "");
+    return make202();
+  }, async () => {
+    Deno.env.set("NOTIFICATION_SRV_URL", "https://srv.test");
+    Deno.env.set("NOTIFICATION_SRV_KEY", "k");
+    const p = new NotificationSrvProvider();
+    const ctx = { eventoTipo: "escala_publicada", eventoRefId: "esc", membroId: "mem" };
+    await p.send("5511999999999", "msg", ctx);
+    await p.send("5511999999999", "msg", { ...ctx, reenvio: 1 });
+    await p.send("5511999999999", "msg", { ...ctx, reenvio: 0 });
+    Deno.env.delete("NOTIFICATION_SRV_URL");
+    Deno.env.delete("NOTIFICATION_SRV_KEY");
+  });
+  assertEquals(ids, [
+    "lumen:escala_publicada:esc:mem:whatsapp:v2",
+    "lumen:escala_publicada:esc:mem:whatsapp:v2:r1",
+    "lumen:escala_publicada:esc:mem:whatsapp:v2",
+  ]);
+});
+
+Deno.test("normalizarReenvio — aceita só inteiros de 1 a 20", () => {
+  assertEquals(normalizarReenvio(1), 1);
+  assertEquals(normalizarReenvio("2"), 2);
+  assertEquals(normalizarReenvio(0), undefined);
+  assertEquals(normalizarReenvio(21), undefined);
+  assertEquals(normalizarReenvio(1.5), undefined);
+  assertEquals(normalizarReenvio("x"), undefined);
+  assertEquals(normalizarReenvio(undefined), undefined);
 });

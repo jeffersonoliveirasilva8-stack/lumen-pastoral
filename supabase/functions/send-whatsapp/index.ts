@@ -37,7 +37,7 @@ import {
   type WhatsAppEventResponse,
 } from "../_shared/whatsapp-contracts.ts";
 import { enviarWhatsApp } from "../_shared/whatsapp-service.ts";
-import { createProvider } from "../_shared/whatsapp-provider.ts";
+import { createProvider, normalizarReenvio } from "../_shared/whatsapp-provider.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -260,6 +260,8 @@ Deno.serve(async (req) => {
     eventoTipo:  payload.evento_tipo,
     eventoRefId: payload.evento_ref_id,
     mensagem,
+    // Reenvio manual: o outbox recolocado na fila leva payload.reenvio = n.
+    reenvio:     normalizarReenvio((payload.context as { reenvio?: unknown } | undefined)?.reenvio),
   });
 
   // 7. Mapear resultado para resposta HTTP
