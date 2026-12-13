@@ -22,7 +22,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useRankingTop } from "@/lib/ranking";
 import { useLiturgiaHoje } from "@/hooks/use-liturgia";
 import { Badge } from "@/components/ui/badge";
-import { garantirAtribuicoesValidas } from "@/biblioteca/validacao-atribuicao";
+import { garantirAtribuicoesValidas, ehCancelamento } from "@/biblioteca/validacao-atribuicao";
+import { useConfirmacaoRestricoes } from "@/components/escalas/confirmar-restricoes";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -107,6 +108,7 @@ function ChartTooltip({ active, payload, label }: {
 
 function DashboardPage() {
   const { profile, hasAdminAccess, isAdmin, isCoordenador } = useAuth();
+  const { confirmar: confirmarRestricoes, dialogo: dialogoRestricoes } = useConfirmacaoRestricoes();
   const isCoord = isAdmin || isCoordenador;
   const pid = profile?.paroquia_id;
   const [showSecondary, setShowSecondary] = useState(false);
@@ -1065,7 +1067,7 @@ function DashboardPage() {
       const { escalaId, ministerioId, data } = substituicaoTarget;
       const [mmRes, jaEscaladosRes, indispRes] = await Promise.all([
         supabase.from("membro_ministerios").select("membro_id").eq("ministerio_id", ministerioId),
-        supabase.from("escala_membros").select("membro_id").eq("escala_id", escalaId),
+        supabase.from("escala_membros").select("membro_id").eq("escala_id", escalaId).eq("ativo" as any, true),
         supabase.from("indisponibilidades").select("membro_id").eq("data", data),
       ]);
       const candidatos = new Set((mmRes.data ?? []).map((r) => r.membro_id));
@@ -1088,7 +1090,7 @@ function DashboardPage() {
         .select("id, data, hora_inicio, ignorar_indisponibilidades").eq("id", escalaId).single();
       if (escErr || !escalaAlvo) throw new Error("Escala não encontrada para validar a substituição.");
       await garantirAtribuicoesValidas(supabase as any, profile.paroquia_id, escalaAlvo,
-        [{ membro_id: novoMembroId, ministerio_id: ministerioId }], { removerIds: [atribuicaoId] });
+        [{ membro_id: novoMembroId, ministerio_id: ministerioId }], { removerIds: [atribuicaoId], confirmar: confirmarRestricoes });
       await supabase.from("escala_membros").delete().eq("id", atribuicaoId);
       await (supabase as any).from("escala_membros").upsert({
         escala_id: escalaId,
@@ -1106,7 +1108,7 @@ function DashboardPage() {
       setSubstituicaoTarget(null);
       toast.success("Membro substituído com sucesso.");
     },
-    onError: (e: unknown) => toast.error(e instanceof Error && e.message ? e.message : "Erro ao substituir membro."),
+    onError: (e: unknown) => { if (!ehCancelamento(e)) toast.error(e instanceof Error && e.message ? e.message : "Erro ao substituir membro."); },
   });
 
   const candidatarMutation = useMutation({
@@ -1146,6 +1148,7 @@ function DashboardPage() {
 
   return (
     <div className="p-3 sm:p-6 lg:p-10 max-w-5xl mx-auto space-y-4 sm:space-y-6 pb-24 lg:pb-10">
+      {dialogoRestricoes}
 
       {/* Header + chip litúrgico inline */}
       <div className="flex items-start justify-between gap-3">

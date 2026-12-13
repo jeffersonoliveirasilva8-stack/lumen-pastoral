@@ -6,7 +6,10 @@ import { describe, it, expect } from "vitest";
 import {
   avaliarAtribuicoesManuais,
   garantirAtribuicoesValidas,
+  OperacaoCanceladaError,
+  RestricoesAtribuicaoError,
   type DadosValidacaoManual,
+  type ProblemaAtribuicao,
 } from "./validacao-atribuicao";
 
 const LEIT = "min-leit", MISSAL = "min-missal", CER = "atu-cer", ACO = "atu-aco";
@@ -87,6 +90,7 @@ function clienteFalso(tabelas: Linhas, decisoes: Record<string, unknown>[], regi
     const b: any = {
       select: () => b, or: () => b, order: (c: string) => { registro.push(`order:${c}`); return b; }, limit: () => b,
       eq: (c: string, v: unknown) => { rows = rows.filter((r) => valor(r, c) === undefined || valor(r, c) === v); return b; },
+      neq: (c: string, v: unknown) => { rows = rows.filter((r) => valor(r, c) === undefined || valor(r, c) !== v); return b; },
       in: (c: string, vs: unknown[]) => { rows = rows.filter((r) => valor(r, c) === undefined || vs.includes(valor(r, c))); return b; },
       gte: (c: string, v: string) => { rows = rows.filter((r) => valor(r, c) === undefined || String(valor(r, c)) >= v); return b; },
       lte: (c: string, v: string) => { rows = rows.filter((r) => valor(r, c) === undefined || String(valor(r, c)) <= v); return b; },
@@ -127,14 +131,14 @@ describe("garantirAtribuicoesValidas — dados frescos do banco", () => {
       { membro_id: "matheus", tipo: "suspensao", imune_ate: null, motivo: "a", criado_em: "2026-11-10T00:00:00Z" },
       { membro_id: "matheus", tipo: "restabelecimento", imune_ate: "2027-01-18", motivo: "b", criado_em: "2026-12-04T16:04:32Z" },
     ]);
-    await expect(garantirAtribuicoesValidas(c, "par", ESCALA, [{ membro_id: "matheus", ministerio_id: MISSAL }])).resolves.toBeUndefined();
+    await expect(garantirAtribuicoesValidas(c, "par", ESCALA, [{ membro_id: "matheus", ministerio_id: MISSAL }])).resolves.toEqual([]);
   });
 
   it("escala gravada no dia seguinte (fora da tela) bloqueia a inclusão", async () => {
     const t = base();
     t.escala_membros = [{ id: "em1", escala_id: "amanha", membro_id: "matheus", ativo: true, status: "pendente", escalas: { data: "2026-12-11", paroquia_id: "par" } }];
     await expect(garantirAtribuicoesValidas(clienteFalso(t, []), "par", ESCALA, [{ membro_id: "matheus", ministerio_id: MISSAL }]))
-      .rejects.toThrow(/dia anterior ou no seguinte/);
+      .rejects.toThrow(/escalado\(a\) no dia seguinte \(a escala de 11\/12\/2026, 11\/12\/2026\) e a paróquia impede dias seguidos/);
   });
 
   it("mudança de data revalida quem já está escalado", async () => {
@@ -149,5 +153,84 @@ describe("garantirAtribuicoesValidas — dados frescos do banco", () => {
     const registro: string[] = [];
     await garantirAtribuicoesValidas(clienteFalso(base(), [], registro), "par", ESCALA, [{ membro_id: "matheus", ministerio_id: MISSAL }]);
     expect(registro.filter((r) => r.startsWith("order:"))).toEqual(["order:membro_id", "order:criado_em", "order:tipo", "order:imune_ate", "order:motivo"]);
+  });
+});
+
+describe("impedimento real → motivo + confirmação da coordenação", () => {
+  const suspenso = [{ membro_id: "matheus", tipo: "suspensao", imune_ate: null, motivo: "x", criado_em: "2026-12-04T17:06:41Z" }];
+  const NOVA = [{ membro_id: "matheus", ministerio_id: MISSAL }];
+
+  it("sem quem confirme, lança RestricoesAtribuicaoError com os problemas", async () => {
+    const erro = await garantirAtribuicoesValidas(clienteFalso(base(), suspenso), "par", ESCALA, NOVA).catch((e) => e);
+    expect(erro).toBeInstanceOf(RestricoesAtribuicaoError);
+    expect((erro as RestricoesAtribuicaoError).problemas.map((p) => p.motivo)).toEqual(["suspenso"]);
+  });
+
+  it("\"Estou ciente, escalar assim mesmo\" deixa gravar e devolve o que foi confirmado", async () => {
+    const vistos: ProblemaAtribuicao[][] = [];
+    const r = await garantirAtribuicoesValidas(clienteFalso(base(), suspenso), "par", ESCALA, NOVA,
+      { confirmar: async (p) => { vistos.push(p); return true; } });
+    expect(r.map((p) => p.motivo)).toEqual(["suspenso"]);
+    expect(vistos[0][0]).toMatchObject({ membroNome: "Matheus", funcaoNome: "Missal" });
+  });
+
+  it("\"Não escalar\" cancela sem erro de regra", async () => {
+    await expect(garantirAtribuicoesValidas(clienteFalso(base(), suspenso), "par", ESCALA, NOVA, { confirmar: async () => false }))
+      .rejects.toBeInstanceOf(OperacaoCanceladaError);
+  });
+
+  it("sem impedimento nem pergunta", async () => {
+    let perguntou = false;
+    await expect(garantirAtribuicoesValidas(clienteFalso(base(), []), "par", ESCALA, NOVA,
+      { confirmar: async () => { perguntou = true; return true; } })).resolves.toEqual([]);
+    expect(perguntou).toBe(false);
+  });
+
+  it("função que não existe na escala não tem confirmação", async () => {
+    let perguntou = false;
+    await expect(garantirAtribuicoesValidas(clienteFalso(base(), []), "par", ESCALA, [{ membro_id: "matheus", ministerio_id: "outra" }],
+      { confirmar: async () => { perguntou = true; return true; } })).rejects.toThrow(/função não existe/);
+    expect(perguntou).toBe(false);
+  });
+
+  it("explica o motivo: indisponibilidade com o motivo informado e a escala do mesmo dia", async () => {
+    const t = base();
+    t.indisponibilidades = [{ membro_id: "matheus", data: DATA, tipo: "dia", cancelada: false, motivo: "viagem" }];
+    const erro = await garantirAtribuicoesValidas(clienteFalso(t, []), "par", ESCALA, NOVA).catch((e) => e) as RestricoesAtribuicaoError;
+    expect(erro.problemas[0].explicacao).toBe("está indisponível na data (motivo informado: viagem)");
+    const t2 = base();
+    t2.escala_membros = [{ id: "em9", escala_id: "manha", membro_id: "matheus", ativo: true, status: "pendente", escalas: { data: DATA, titulo: "Matriz 7h", status: "publicada", paroquia_id: "par" } }];
+    const erro2 = await garantirAtribuicoesValidas(clienteFalso(t2, []), "par", ESCALA, NOVA).catch((e) => e) as RestricoesAtribuicaoError;
+    expect(erro2.problemas[0].explicacao).toBe('já está escalado(a) em "Matriz 7h" no mesmo dia');
+  });
+});
+
+describe("bloqueios que não deveriam acontecer", () => {
+  const NOVA = [{ membro_id: "matheus", ministerio_id: MISSAL }];
+
+  it("escala cancelada no mesmo dia ou no dia seguinte não ocupa ninguém", async () => {
+    const t = base();
+    t.escala_membros = [
+      { id: "c1", escala_id: "cancelada1", membro_id: "matheus", ativo: true, status: "pendente", escalas: { data: DATA, status: "cancelada", paroquia_id: "par" } },
+      { id: "c2", escala_id: "cancelada2", membro_id: "matheus", ativo: true, status: "pendente", escalas: { data: "2026-12-11", status: "cancelada", paroquia_id: "par" } },
+    ];
+    await expect(garantirAtribuicoesValidas(clienteFalso(t, []), "par", ESCALA, NOVA)).resolves.toEqual([]);
+  });
+
+  it("Missa Solene ignora \"não posso nesta missa\" (mesmo critério do motor)", async () => {
+    const t = base();
+    t.missas_padrao = [{ id: "mp", paroquia_id: "par", ativo: true, dia_semana: new Date(DATA + "T12:00:00").getDay(), hora_inicio: "20:00:00" }];
+    t.membro_missa_restricoes = [{ membro_id: "matheus", missa_padrao_id: "mp" }];
+    const comum = await garantirAtribuicoesValidas(clienteFalso(t, []), "par", ESCALA, NOVA).catch((e) => e) as RestricoesAtribuicaoError;
+    expect(comum.problemas.map((p) => p.motivo)).toEqual(["nao_pode_missa"]);
+    t.escalas = [{ id: "esc", data: DATA, hora_inicio: "20:00", tipo: "missa", solene: true, tem_bispo: false }];
+    await expect(garantirAtribuicoesValidas(clienteFalso(t, []), "par", ESCALA, NOVA)).resolves.toEqual([]);
+  });
+
+  it("basta o id da escala: data e horário são lidos do banco", async () => {
+    const t = base();
+    t.escalas = [{ id: "esc", data: DATA, hora_inicio: "20:00", ignorar_indisponibilidades: false, tipo: "missa", solene: false, tem_bispo: false }];
+    await expect(garantirAtribuicoesValidas(clienteFalso(t, []), "par", { id: "esc" }, NOVA)).resolves.toEqual([]);
+    await expect(garantirAtribuicoesValidas(clienteFalso(base(), []), "par", { id: "sumiu" }, NOVA)).rejects.toThrow(/Escala não encontrada/);
   });
 });

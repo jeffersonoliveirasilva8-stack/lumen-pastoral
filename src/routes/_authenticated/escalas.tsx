@@ -74,7 +74,8 @@ export const Route = createFileRoute("/_authenticated/escalas")({
 
 import { nomeExibicao } from "@/lib/nome";
 import { buscarTodasPaginas } from "@/lib/supabase-paginacao";
-import { garantirAtribuicoesValidas } from "@/biblioteca/validacao-atribuicao";
+import { garantirAtribuicoesValidas, ehCancelamento } from "@/biblioteca/validacao-atribuicao";
+import { useConfirmacaoRestricoes } from "@/components/escalas/confirmar-restricoes";
 import { buscarDecisoesPresenca } from "@/biblioteca/fase6c-geracao";
 import { AssistenteGeracaoEscalas } from "@/components/escalas/assistente-geracao";
 import { EscalaPreviewPanel } from "@/components/escalas/escala-preview-panel";
@@ -245,6 +246,7 @@ type IndispRow = {
 // ── Componente principal ─────────────────────────────────────────────────────
 
 function EscalasPage() {
+  const { confirmar: confirmarRestricoes, dialogo: dialogoRestricoes } = useConfirmacaoRestricoes();
   const { profile } = useAuth();
   const qc = useQueryClient();
   const { abrir, view: viewParam } = Route.useSearch();
@@ -413,19 +415,32 @@ function EscalasPage() {
   }, [atribuicoes, pendingRemoves, pendingAdds, membros]);
 
   async function applyPendingMemberChanges() {
+    // Aplica uma a uma e tira do buffer o que já foi gravado: se algo falhar, "Salvar" de novo
+    // não repete remoções já feitas. Inclusão que a coordenação decidiu não fazer (viu o
+    // impedimento e escolheu "Não escalar") sai do buffer e as demais continuam.
+    let removesFeitos: string[] = [];
+    let addsResolvidos = 0, cancelados = 0;
     try {
       for (const id of pendingRemoves) {
-        if (id.startsWith("pending-add-")) continue;
-        await removerAtribuicaoMutation.mutateAsync(id);
+        if (!id.startsWith("pending-add-")) await removerAtribuicaoMutation.mutateAsync(id);
+        removesFeitos = [...removesFeitos, id];
       }
       for (const add of pendingAdds) {
-        await atribuirMutation.mutateAsync(add);
+        try {
+          await atribuirMutation.mutateAsync(add);
+        } catch (e) {
+          if (!ehCancelamento(e)) throw e;
+          cancelados++;
+        }
+        addsResolvidos++;
       }
       setPendingAdds([]);
       setPendingRemoves([]);
-      toast.success("Mudanças salvas.");
+      toast.success(cancelados > 0 ? `Mudanças salvas (${cancelados} inclusão(ões) não feita(s)).` : "Mudanças salvas.");
     } catch {
       // erro já exibido pelas mutations
+      setPendingRemoves((prev) => prev.filter((id) => !removesFeitos.includes(id)));
+      setPendingAdds((prev) => prev.slice(addsResolvidos));
     }
   }
 
@@ -824,7 +839,7 @@ function EscalasPage() {
           await garantirAtribuicoesValidas(anyDb, profile.paroquia_id, {
             id: editId, data: payload.data, hora_inicio: payload.hora_inicio,
             ignorar_indisponibilidades: payload.ignorar_indisponibilidades,
-          }, [], { revalidarExistentes: true });
+          }, [], { revalidarExistentes: true, confirmar: confirmarRestricoes });
         }
         const { error } = await anyDb.from("escalas").update(payload).eq("id", editId);
         if (error) throw error;
@@ -1033,7 +1048,7 @@ function EscalasPage() {
       if (!editId) setFormOpen(false);
     },
     onError: (e: unknown) => {
-      toast.error(supabaseErrorMessage(e));
+      if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e));
       qc.invalidateQueries({ queryKey: ["escalas"] });
     },
   });
@@ -1182,22 +1197,12 @@ function EscalasPage() {
 
   const atribuirMutation = useMutation({
     mutationFn: async ({ membro_id, ministerio_id }: { membro_id: string; ministerio_id: string }) => {
-      // Verificação backend de duplicidade quando permitir_duplicidade=false
+      // Regra central com dados frescos (suspensão, atuação, indisponibilidade, "não posso",
+      // outra celebração no mesmo dia, dias seguidos…). Havendo impedimento, mostra o motivo e
+      // pergunta se a coordenação quer escalar assim mesmo.
       const paroquia_id = profile?.paroquia_id;
-      if (paroquia_id && detailEscala?.id) {
-        const { data: dupCheck } = await (supabase as any).rpc("verificar_membro_ja_escalado", {
-          p_membro_id: membro_id,
-          p_escala_id: detailEscala.id,
-          p_paroquia_id: paroquia_id,
-        });
-        const resultado = Array.isArray(dupCheck) ? dupCheck[0] : dupCheck;
-        if (resultado?.ja_escalado) {
-          throw new Error(`Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`);
-        }
-      }
-      // Regra central com dados frescos (suspensão, atuação, indisponibilidade, "não posso", dias seguidos…)
       if (paroquia_id && detailEscala) {
-        await garantirAtribuicoesValidas(supabase as any, paroquia_id, detailEscala, [{ membro_id, ministerio_id }]);
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, detailEscala, [{ membro_id, ministerio_id }], { confirmar: confirmarRestricoes });
       }
       // upsert: se já existe linha soft-deleted (ativo=false), reativa em vez de duplicar
       const { error } = await (supabase as any).from("escala_membros").upsert({
@@ -1234,7 +1239,7 @@ function EscalasPage() {
         }
       }
     },
-    onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
+    onError: (e: unknown) => { if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e)); },
   });
 
   const removerAtribuicaoMutation = useMutation({
@@ -1665,24 +1670,13 @@ function EscalasPage() {
 
   const swapMembroMutation = useMutation({
     mutationFn: async ({ removeId, escalaId, membroId, ministerioId }: { removeId: string; removeMembroId: string; escalaId: string; membroId: string; ministerioId: string }) => {
-      // Verificação backend de duplicidade ao substituir membro manualmente
+      // Regra central com dados frescos; impedimento real → motivo + "escalar assim mesmo?"
       const paroquia_id = profile?.paroquia_id;
       if (paroquia_id) {
-        const { data: dupCheck } = await (supabase as any).rpc("verificar_membro_ja_escalado", {
-          p_membro_id: membroId,
-          p_escala_id: escalaId,
-          p_paroquia_id: paroquia_id,
-        });
-        const resultado = Array.isArray(dupCheck) ? dupCheck[0] : dupCheck;
-        if (resultado?.ja_escalado) {
-          throw new Error(
-            `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
-          );
-        }
-        const escalaAlvo = escalas.find((e) => e.id === escalaId) ?? (detailEscala?.id === escalaId ? detailEscala : null);
-        if (!escalaAlvo) throw new Error("Escala não encontrada para validar a substituição.");
+        // A lista da tela pode não ter a escala (ex.: corte de linhas): basta o id, o resto é lido do banco.
+        const escalaAlvo = escalas.find((e) => e.id === escalaId) ?? (detailEscala?.id === escalaId ? detailEscala : { id: escalaId });
         await garantirAtribuicoesValidas(supabase as any, paroquia_id, escalaAlvo,
-          [{ membro_id: membroId, ministerio_id: ministerioId }], { removerIds: [removeId] });
+          [{ membro_id: membroId, ministerio_id: ministerioId }], { removerIds: [removeId], confirmar: confirmarRestricoes });
       }
       const { error: updErr } = await (supabase as any)
         .from("escala_membros")
@@ -1742,7 +1736,7 @@ function EscalasPage() {
         }).catch(() => {});
       }
     },
-    onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
+    onError: (e: unknown) => { if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e)); },
   });
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -2416,6 +2410,7 @@ function EscalasPage() {
 
   return (
     <div className="p-4 sm:p-6 lg:p-10 max-w-5xl mx-auto pb-28">
+      {dialogoRestricoes}
 
       {/* Header */}
       <div className="page-header mt-4">
@@ -5118,26 +5113,16 @@ function EscalaDetail({
   }, [atribuicoes]);
 
   const queryClient = useQueryClient();
+  const { confirmar: confirmarRestricoes, dialogo: dialogoRestricoes } = useConfirmacaoRestricoes();
 
   // ── Mutations locais de atribuição (rascunho) ────────────────────────────
   // Definidas aqui para ter acesso direto a escala.id sem passar por closure do pai
   const atribuirLocalMutation = useMutation({
     mutationFn: async ({ membro_id, ministerio_id }: { membro_id: string; ministerio_id: string }) => {
-      // Verificação backend de duplicidade quando permitir_duplicidade=false
+      // Regra central com dados frescos; impedimento real → motivo + "escalar assim mesmo?"
       const paroquia_id = authProfile?.paroquia_id;
       if (paroquia_id) {
-        const { data: dupCheck } = await (supabase as any).rpc("verificar_membro_ja_escalado", {
-          p_membro_id: membro_id,
-          p_escala_id: escala.id,
-          p_paroquia_id: paroquia_id,
-        });
-        const resultado = Array.isArray(dupCheck) ? dupCheck[0] : dupCheck;
-        if (resultado?.ja_escalado) {
-          throw new Error(
-            `Este membro já está escalado em "${resultado.escala_titulo}" neste dia (${resultado.ministerio_nome}). Configuração da paróquia não permite duplicidade de escala no mesmo dia.`
-          );
-        }
-        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escala, [{ membro_id, ministerio_id }]);
+        await garantirAtribuicoesValidas(supabase as any, paroquia_id, escala, [{ membro_id, ministerio_id }], { confirmar: confirmarRestricoes });
       }
       const { error } = await (supabase as any).from("escala_membros").upsert({
         escala_id: escala.id,
@@ -5155,7 +5140,7 @@ function EscalaDetail({
       queryClient.invalidateQueries({ queryKey: ["portal-home-escalas"] });
       toast.success("Membro adicionado.");
     },
-    onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
+    onError: (e: unknown) => { if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e)); },
   });
 
   const removerLocalMutation = useMutation({
@@ -5183,7 +5168,7 @@ function EscalaDetail({
       if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
       // O rascunho regrava a escala inteira: confere as atribuições novas com dados frescos.
       await garantirAtribuicoesValidas(anyDb, authProfile.paroquia_id, escala,
-        assignments.map((a) => ({ membro_id: a.membro_id, ministerio_id: a.ministerio_id })), { substituirTudo: true });
+        assignments.map((a) => ({ membro_id: a.membro_id, ministerio_id: a.ministerio_id })), { substituirTudo: true, confirmar: confirmarRestricoes });
 
       // Optimistic locking atômico: UPDATE condicional WHERE updated_at = valor original.
       // Se 0 linhas afetadas → outro usuário salvou entre a nossa leitura e este save.
@@ -5266,7 +5251,7 @@ function EscalaDetail({
       setShowInsights(false);
       toast.success(`Rascunho salvo — ${count} membro(s) alocado(s).`);
     },
-    onError: (e: unknown) => toast.error(supabaseErrorMessage(e)),
+    onError: (e: unknown) => { if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e)); },
   });
 
   const applySuggestionsMutation = useMutation({
@@ -5275,7 +5260,7 @@ function EscalaDetail({
       if (!authProfile?.paroquia_id) throw new Error("Paróquia não identificada.");
       const escalaAlvo = escalaId === escala.id ? escala : null;
       if (!escalaAlvo) throw new Error("Escala não encontrada para validar as sugestões.");
-      await garantirAtribuicoesValidas(supabase as any, authProfile.paroquia_id, escalaAlvo, assignments);
+      await garantirAtribuicoesValidas(supabase as any, authProfile.paroquia_id, escalaAlvo, assignments, { confirmar: confirmarRestricoes });
       const { data: inserted, error } = await (supabase as any).from("escala_membros").upsert(
         assignments.map((assignment) => ({
           escala_id: escalaId,
@@ -5328,7 +5313,7 @@ function EscalaDetail({
     },
     onError: (e: unknown) => {
       console.error("[APPLY] Erro ao aplicar sugestões:", e);
-      toast.error(supabaseErrorMessage(e));
+      if (!ehCancelamento(e)) toast.error(supabaseErrorMessage(e));
     },
   });
 
@@ -5868,6 +5853,7 @@ function EscalaDetail({
 
   return (
     <div className="space-y-6 pt-2">
+      {dialogoRestricoes}
       <SheetHeader>
         <div className="flex items-center justify-between gap-3">
           <SheetTitle className="text-left font-serif text-2xl leading-tight">
