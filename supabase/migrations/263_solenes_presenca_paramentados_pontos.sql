@@ -1,4 +1,4 @@
--- Migration 262 — Presença de paramentados em Missas Solenes gera pontos de mérito.
+-- Migration 263 — Presença de paramentados em Missas Solenes gera pontos de mérito.
 --
 -- PROBLEMA: ao publicar uma solene (ou "Todos paramentados") o sistema cria um evento em
 -- formacoes_eventos (escala_id preenchido) e a coordenação marca presente/ausente na aba
@@ -44,8 +44,17 @@ BEGIN
         WHERE em.escala_id = v_ev.escala_id
           AND em.membro_id = v_membro_id
           AND (em.ativo IS NULL OR em.ativo = true)
+     )
+     OR EXISTS (
+       -- Já pontuou nesta solene pela convocação/paramentados (migration 262, coord_registrar_paramentados)
+       SELECT 1 FROM public.historico_participacoes hp
+        WHERE hp.membro_id = v_membro_id
+          AND hp.escala_id = v_ev.escala_id
+          AND hp.tipo_evento = 'convocacao_solene'
+          AND coalesce(hp.anulada, false) = false
+          AND hp.pontos > 0
      ) THEN
-    -- Não presente, ou já pontua como escalado: sem pontos de evento.
+    -- Não presente, ou já pontua como escalado/convocado: sem pontos de evento.
     DELETE FROM public.historico_participacoes
      WHERE membro_id = v_membro_id
        AND referencia_id = v_evento_id
