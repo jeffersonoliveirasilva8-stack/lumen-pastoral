@@ -14,6 +14,7 @@ import { ptBR } from "date-fns/locale";
 import { useAuth } from "@/hooks/use-auth";
 import { useUltimaFormacao, aptosDaFormacao } from "@/hooks/use-ultima-formacao";
 import { RespostasParamentados } from "@/components/escalas/respostas-paramentados";
+import { PresencaParamentados } from "@/components/escalas/presenca-paramentados";
 import { supabase } from "@/integrations/supabase/client";
 import {
   generateEscalaWithAlertas,
@@ -6840,6 +6841,15 @@ function EscalaDetail({
             </div>
           )}
         </div>
+      )}
+
+      {/* Paramentados sem função — solenes de hoje ou passadas (migration 262) */}
+      {escala.solene && isPastOrToday && (escala.status === "publicada" || escala.status === "arquivada") && (
+        <PresencaParamentados
+          escalaId={escala.id}
+          membros={membros}
+          comFuncao={atribuicoes.map((a) => a.membro_id)}
+        />
       )}
 
       {/* Ações */}
