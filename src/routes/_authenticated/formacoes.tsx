@@ -947,6 +947,30 @@ function PresencaSheet({
                 )}
               </div>
 
+              {evento?.escala_id && (
+                <div className="rounded-xl border border-dashed border-border p-3 space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    Quem for marcado presente e não estiver escalado nesta missa ganha os mesmos pontos de quem serve. Quem já está escalado pontua pela escala (sem pontos em dobro). Desmarcar remove os pontos.
+                  </p>
+                  {confirmados.some((r) => r.presente !== true) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="rounded-xl text-xs h-8"
+                      onClick={async () => {
+                        const ids = confirmados.filter((r) => r.presente !== true).map((r) => r.id);
+                        const { error } = await anyDb.from("presencas_eventos").update({ presente: true }).in("id", ids);
+                        if (error) toast.error(supabaseErrorMessage(error));
+                        else toast.success(`${ids.length} marcados como presentes.`);
+                        refetch();
+                      }}
+                    >
+                      Marcar os confirmados como presentes
+                    </Button>
+                  )}
+                </div>
+              )}
+
               {/* Busca de membros para adicionar */}
               {adicionandoMembros && (
                 <div className="rounded-xl border border-border bg-muted/30 p-3 space-y-2">
